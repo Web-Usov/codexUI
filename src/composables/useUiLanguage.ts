@@ -845,7 +845,9 @@ const LANGUAGE_LABELS: Record<UiLanguage, string> = {
 function readStoredLanguage(): UiLanguage {
   if (typeof window === 'undefined') return 'en'
   const raw = window.localStorage.getItem(UI_LANGUAGE_STORAGE_KEY)?.trim()
-  return raw === 'zh-CN' || raw === 'ru' ? raw : 'en'
+  if (raw === 'zh-CN' || raw === 'ru') return raw
+  const defaultLanguage = import.meta.env.VITE_DEFAULT_UI_LANGUAGE
+  return defaultLanguage === 'zh-CN' || defaultLanguage === 'ru' ? defaultLanguage : 'en'
 }
 
 const currentLanguage = ref<UiLanguage>(readStoredLanguage())
