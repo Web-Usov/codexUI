@@ -14,6 +14,7 @@ import { writeFile } from 'node:fs/promises'
 import { handleAccountRoutes } from './accountRoutes.js'
 import { buildAppServerArgs } from './appServerRuntimeConfig.js'
 import { callRpcWithRateLimitDecodeRecovery } from './rateLimitDecodeRecovery.js'
+import { createJsonRpcLineReader } from './jsonRpcLineReader.js'
 import { handleReviewRoutes } from './reviewGit.js'
 import { handleSkillsRoutes } from './skillsRoutes.js'
 import { TelegramThreadBridge } from './telegramThreadBridge.js'
@@ -5908,7 +5909,6 @@ class AppServerProcess {
   private process: ChildProcessWithoutNullStreams | null = null
   private initialized = false
   private initializePromise: Promise<void> | null = null
-  private readBuffer = ''
   private nextId = 1
   private stopping = false
   private readonly pending = new Map<number, { resolve: (value: unknown) => void; reject: (reason?: unknown) => void }>()
@@ -5980,21 +5980,10 @@ class AppServerProcess {
     const proc = spawn(invocation.command, invocation.args, { stdio: ['pipe', 'pipe', 'pipe'], ...(spawnEnv ? { env: spawnEnv } : {}) })
     this.process = proc
 
+    const readStdout = createJsonRpcLineReader((line) => this.handleLine(line))
     proc.stdout.setEncoding('utf8')
     proc.stdout.on('data', (chunk: string) => {
-      this.readBuffer += chunk
-
-      let lineEnd = this.readBuffer.indexOf('\n')
-      while (lineEnd !== -1) {
-        const line = this.readBuffer.slice(0, lineEnd).trim()
-        this.readBuffer = this.readBuffer.slice(lineEnd + 1)
-
-        if (line.length > 0) {
-          this.handleLine(line)
-        }
-
-        lineEnd = this.readBuffer.indexOf('\n')
-      }
+      if (this.process === proc) readStdout(chunk)
     })
 
     proc.stderr.setEncoding('utf8')
@@ -6017,7 +6006,6 @@ class AppServerProcess {
       this.process = null
       this.initialized = false
       this.initializePromise = null
-      this.readBuffer = ''
     })
   }
 
@@ -6455,7 +6443,6 @@ class AppServerProcess {
     this.initialized = false
     this.initializePromise = null
     this.activeConfigSignature = ''
-    this.readBuffer = ''
 
     const failure = new Error('codex app-server stopped')
     for (const request of this.pending.values()) {
