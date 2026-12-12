@@ -31,3 +31,23 @@ Queued messages are saved through the backend, survive page refresh, and can be 
 - Delete any queued test messages that should not be sent
 
 ---
+
+### Queue recovery after restart and failed reads
+
+#### Prerequisites/Setup
+Use disposable test chats with long running turns, one outside the first page of the sidebar. Enable Preserve log in browser Network tools and filter for `thread-queue-state`.
+
+#### Steps
+1. Queue two distinct prompts in each test chat. Confirm successful PUT responses and refresh the page.
+2. Use Refresh accounts, return to the same chats and inspect the queue GET and PUT requests.
+3. Block the queue endpoint, reload the page and attempt to queue a third prompt while the turn is still running.
+4. Unblock the endpoint and retry adding the third prompt. Reload, reorder two messages and delete one. Reload again.
+5. In a separate test, delay a GET triggered by a turn event, delete a queued prompt, then release the older GET.
+
+#### Expected results
+- Reloading and refreshing accounts restore queues without sending an empty PUT. The first page of chats does not determine which queues survive.
+- If the initial GET fails, enqueueing retries the GET. A second failure displays an error and sends no PUT. After recovery the new message is appended once and the other chat is preserved.
+- Reordering and explicit deletion persist after refresh. A late GET cannot restore a deleted prompt.
+
+#### Rollback/Cleanup
+Disable request blocking and throttling. Delete remaining test messages from both queues before the active turns finish, or allow the test queues to drain.
