@@ -42,7 +42,7 @@ import {
   type WorkspaceRootsState,
 } from '../api/codexGateway'
 import { CodexApiError } from '../api/codexErrors'
-import { normalizeFileChangeStatus, toUiFileChanges } from '../api/normalizers/v2'
+import { messageTimeMs, normalizeFileChangeStatus, toUiFileChanges } from '../api/normalizers/v2'
 import type {
   CollaborationModeKind,
   CollaborationModeOption,
@@ -682,6 +682,8 @@ function areMessageFieldsEqual(first: UiMessage, second: UiMessage): boolean {
     first.id === second.id &&
     first.role === second.role &&
     first.text === second.text &&
+    first.sentAtMs === second.sentAtMs &&
+    first.timeSource === second.timeSource &&
     areStringArraysEqual(first.images, second.images) &&
     areUiFileChangesEqual(first.fileChanges, second.fileChanges) &&
     first.fileChangeStatus === second.fileChangeStatus &&
@@ -2630,6 +2632,7 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
     const nextMessage: UiMessage = {
       id: `optimistic-user:${threadId}:${Date.now()}`,
       role: 'user',
+      sentAtMs: Date.now(),
       text,
       images: imageUrls.length > 0 ? [...imageUrls] : undefined,
       skills: skills.length > 0 ? skills.map((skill) => ({ name: skill.name, path: skill.path })) : undefined,
@@ -3618,6 +3621,7 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
         id,
         role: 'assistant',
         text,
+        sentAtMs: messageTimeMs(item.createdAt) ?? messageTimeMs(item.timestamp) ?? Date.now(),
         messageType: 'agentMessage.live',
       }
     }

@@ -628,6 +628,13 @@ export function normalizeThreadGroupsV2(payload: ThreadListResponse): UiProjectG
   return groupThreadsByProject(uiThreads)
 }
 
+export function messageTimeMs(raw: unknown): number | undefined {
+  const value = typeof raw === 'string' && /^\d+$/u.test(raw) ? Number(raw) : raw
+  const ms = typeof value === 'number' ? (value < 1e11 ? value * 1000 : value)
+    : typeof value === 'string' ? Date.parse(value) : NaN
+  return ms > 0 && ms <= 8.64e15 ? ms : undefined
+}
+
 export function normalizeThreadMessagesV2(payload: ThreadReadResponse, baseTurnIndex = 0): UiMessage[] {
   const turns = Array.isArray(payload.thread.turns) ? payload.thread.turns : []
   const messages: UiMessage[] = []
@@ -637,8 +644,25 @@ export function normalizeThreadMessagesV2(payload: ThreadReadResponse, baseTurnI
     const rawTurnId = typeof turn?.id === 'string' ? turn.id.trim() : ''
     const turnId = rawTurnId.length > 0 ? rawTurnId : undefined
     const items = Array.isArray(turn.items) ? turn.items : []
+    const firstUser = items.find(item => item.type === 'userMessage')
+    let lastAgent: ThreadItem | undefined
+    for (let i = items.length - 1; i >= 0; i--) {
+      if (items[i].type === 'agentMessage') {
+        lastAgent = items[i]
+        break
+      }
+    }
     for (const item of items) {
       for (const msg of toUiMessages(item)) {
+        if (msg.messageType === 'userMessage' || msg.messageType === 'agentMessage') {
+          const raw = item as Record<string, unknown>
+          const exact = messageTimeMs(raw.createdAt) ?? messageTimeMs(raw.timestamp)
+          const sentAtMs = exact ?? messageTimeMs(item === firstUser ? turn.startedAt : item === lastAgent ? turn.completedAt : null)
+          if (sentAtMs !== undefined) {
+            msg.sentAtMs = sentAtMs
+            if (exact === undefined) msg.timeSource = item === firstUser ? 'turnStart' : 'turnEnd'
+          }
+        }
         messages.push({ ...msg, turnId, turnIndex })
       }
     }

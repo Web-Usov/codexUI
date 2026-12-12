@@ -532,10 +532,11 @@
               </section>
 
               <div
-                v-if="showCopyResponseButton(message) || showEditMessageButton(message)"
+                v-if="message.sentAtMs || showCopyResponseButton(message) || showEditMessageButton(message)"
                 class="message-toolbar"
                 :data-role="message.role"
               >
+                <MessageTime v-if="message.sentAtMs" :ms="message.sentAtMs" :source="message.timeSource" />
                 <button
                   v-if="showEditMessageButton(message)"
                   type="button"
@@ -766,6 +767,7 @@ import type { UiFileChange, UiLiveOverlay, UiMessage, UiPlanStep, UiServerReques
 import { updateThreadFileChanges } from '../../api/codexGateway'
 import { useFeedbackDiagnostics } from '../../composables/useFeedbackDiagnostics'
 import { t } from '../../composables/useUiLanguage'
+import MessageTime from './MessageTime.vue'
 import { applyInlineMarkdownMarkers, type InlineSegment, type InlineToken } from '../../utils/inlineEmphasis'
 import { useMobile } from '../../composables/useMobile'
 import { copyTextToClipboard, copyTextWithSelectionFallback } from '../../utils/clipboard'
@@ -4344,11 +4346,22 @@ onBeforeUnmount(() => {
 }
 
 .message-toolbar {
-  @apply mt-1 self-start flex items-center gap-1 opacity-[0.01] transition-opacity duration-200;
+  @apply mt-1 flex flex-wrap items-center gap-x-2 gap-y-1;
 }
 
-.message-row:hover .message-toolbar {
-  @apply opacity-100;
+.message-toolbar[data-role='user'] {
+  @apply flex-row-reverse;
+}
+
+@media (hover: hover) {
+  .message-toolbar button {
+    @apply opacity-0 transition-opacity duration-150;
+  }
+
+  .message-row:hover .message-toolbar button,
+  .message-toolbar:focus-within button {
+    @apply opacity-100;
+  }
 }
 
 .message-copy-button {

@@ -175,14 +175,20 @@ type SessionRecoveredSkillInput = {
   path: string
 }
 
-type SessionSkillInputCacheEntry = {
-  size: number
-  mtimeMs: number
+type MessageTimes = { userMessage: string[]; agentMessage: string[] }
+type SessionAnnotations = {
+  timesByTurnId: Map<string, MessageTimes>
   skillsByTurnId: Map<string, SessionRecoveredSkillInput[]>
 }
 
-const SESSION_SKILL_INPUT_CACHE_LIMIT = 64
-const sessionSkillInputCache = new Map<string, SessionSkillInputCacheEntry>()
+type SessionAnnotationCacheEntry = {
+  size: number
+  mtimeMs: number
+  annotations: SessionAnnotations
+}
+
+const SESSION_ANNOTATION_CACHE_LIMIT = 64
+const sessionAnnotationCache = new Map<string, SessionAnnotationCacheEntry>()
 
 function parseSessionSkillText(value: string): SessionRecoveredSkillInput | null {
   const trimmed = value.trim()
@@ -193,8 +199,9 @@ function parseSessionSkillText(value: string): SessionRecoveredSkillInput | null
   return { name, path }
 }
 
-function buildSessionSkillInputsByTurn(sessionLogRaw: string): Map<string, SessionRecoveredSkillInput[]> {
+function buildSessionAnnotations(sessionLogRaw: string): SessionAnnotations {
   let currentTurnId = ''
+  const timesByTurnId = new Map<string, MessageTimes>()
   const skillsByTurnId = new Map<string, SessionRecoveredSkillInput[]>()
 
   for (const line of sessionLogRaw.split('\n')) {
@@ -215,6 +222,13 @@ function buildSessionSkillInputsByTurn(sessionLogRaw: string): Map<string, Sessi
       const payloadRecord = asRecord(row.payload)
       if (payloadRecord?.type === 'task_started') {
         currentTurnId = readNonEmptyString(payloadRecord.turn_id) || currentTurnId
+      } else if (payloadRecord?.type === 'user_message' || payloadRecord?.type === 'agent_message') {
+        const id = readNonEmptyString(payloadRecord.turn_id) || currentTurnId
+        if (!id) continue
+        const times: MessageTimes = timesByTurnId.get(id) ?? { userMessage: [], agentMessage: [] }
+        const role = payloadRecord.type === 'user_message' ? 'userMessage' : 'agentMessage'
+        times[role].push(readNonEmptyString(row.timestamp))
+        timesByTurnId.set(id, times)
       }
       continue
     }
@@ -237,44 +251,70 @@ function buildSessionSkillInputsByTurn(sessionLogRaw: string): Map<string, Sessi
     }
   }
 
-  return skillsByTurnId
+  return { skillsByTurnId, timesByTurnId }
 }
 
-async function readCachedSessionSkillInputsByTurn(sessionPath: string): Promise<Map<string, SessionRecoveredSkillInput[]>> {
+async function readCachedSessionAnnotations(sessionPath: string): Promise<SessionAnnotations> {
   const sessionStat = await stat(sessionPath)
-  const cached = sessionSkillInputCache.get(sessionPath)
+  const cached = sessionAnnotationCache.get(sessionPath)
   if (cached && cached.size === sessionStat.size && cached.mtimeMs === sessionStat.mtimeMs) {
-    return cached.skillsByTurnId
+    return cached.annotations
   }
 
   const sessionLogRaw = await readFile(sessionPath, 'utf8')
-  const skillsByTurnId = buildSessionSkillInputsByTurn(sessionLogRaw)
-  sessionSkillInputCache.set(sessionPath, {
+  const annotations = buildSessionAnnotations(sessionLogRaw)
+  sessionAnnotationCache.set(sessionPath, {
     size: sessionStat.size,
     mtimeMs: sessionStat.mtimeMs,
-    skillsByTurnId,
+    annotations,
   })
-  if (sessionSkillInputCache.size > SESSION_SKILL_INPUT_CACHE_LIMIT) {
-    const oldestKey = sessionSkillInputCache.keys().next().value
-    if (oldestKey) sessionSkillInputCache.delete(oldestKey)
+  if (sessionAnnotationCache.size > SESSION_ANNOTATION_CACHE_LIMIT) {
+    const oldestKey = sessionAnnotationCache.keys().next().value
+    if (oldestKey) sessionAnnotationCache.delete(oldestKey)
   }
-  return skillsByTurnId
+  return annotations
+}
+
+// Reuse the skill recovery scan. Only match by position when the complete
+// sequence for a role is present, so partial histories cannot shift timestamps.
+function annotateSessionTurns(turns: unknown[], annotations: SessionAnnotations): unknown[] {
+  const { timesByTurnId, skillsByTurnId } = annotations
+  const withSkills = mergeSessionSkillInputsIntoTurnsFromMap(turns, skillsByTurnId)
+  if (!timesByTurnId.size) return withSkills
+  let changed = false
+  const result = withSkills.map(turn => {
+    const record = asRecord(turn)
+    const times = timesByTurnId.get(readNonEmptyString(record?.id))
+    if (!times || !Array.isArray(record?.items)) return turn
+    const items: unknown[] = record.items
+    let updated: unknown[] | undefined
+    for (const role of ['userMessage', 'agentMessage'] as const) {
+      const stamps = times[role]
+      if (!stamps.length) continue
+      const positions: number[] = []
+      items.forEach((item, index) => {
+        if (asRecord(item)?.type === role) positions.push(index)
+      })
+      if (positions.length !== stamps.length) continue
+      positions.forEach((pos, index) => {
+        const item = asRecord(items[pos])
+        const stamp = stamps[index]
+        if (!item || item.createdAt != null || item.timestamp != null || !stamp) return
+        updated ??= [...items]
+        updated[pos] = { ...item, createdAt: stamp }
+        changed = true
+      })
+    }
+    return updated ? { ...record, items: updated } : turn
+  })
+  return changed ? result : withSkills
 }
 
 function mergeSessionSkillInputsIntoTurnsFromMap(
   turns: unknown[],
   skillsByTurnId: Map<string, SessionRecoveredSkillInput[]>,
 ): unknown[] {
-  const turnIds = new Set<string>()
-  for (const turn of turns) {
-    const turnRecord = asRecord(turn)
-    const turnId = readNonEmptyString(turnRecord?.id)
-    if (turnId) turnIds.add(turnId)
-  }
-  if (turnIds.size === 0) return turns
-
-  if (skillsByTurnId.size === 0) return turns
-
+  if (!skillsByTurnId.size) return turns
   let changed = false
   const nextTurns = turns.map((turn) => {
     const turnRecord = asRecord(turn)
@@ -327,10 +367,10 @@ function mergeSessionSkillInputsIntoTurnsFromMap(
 }
 
 export function mergeSessionSkillInputsIntoTurns(turns: unknown[], sessionLogRaw: string): unknown[] {
-  return mergeSessionSkillInputsIntoTurnsFromMap(turns, buildSessionSkillInputsByTurn(sessionLogRaw))
+  return annotateSessionTurns(turns, buildSessionAnnotations(sessionLogRaw))
 }
 
-async function mergeSessionSkillInputsIntoThreadResult(result: unknown): Promise<unknown> {
+async function annotateSessionThreadResult(result: unknown): Promise<unknown> {
   const record = asRecord(result)
   const thread = asRecord(record?.thread)
   const turns = Array.isArray(thread?.turns) ? thread.turns : null
@@ -340,8 +380,8 @@ async function mergeSessionSkillInputsIntoThreadResult(result: unknown): Promise
   }
 
   try {
-    const skillsByTurnId = await readCachedSessionSkillInputsByTurn(sessionPath)
-    const mergedTurns = mergeSessionSkillInputsIntoTurnsFromMap(turns, skillsByTurnId)
+    const annotations = await readCachedSessionAnnotations(sessionPath)
+    const mergedTurns = annotateSessionTurns(turns, annotations)
     if (mergedTurns === turns) return result
     return {
       ...record,
@@ -7525,7 +7565,7 @@ export function createCodexBridgeMiddleware(): CodexBridgeMiddleware {
           : errorMergedResult
         const sanitizedResult = await sanitizeThreadTurnsInlinePayloads(body.method, listMergedResult)
         const result = THREAD_METHODS_WITH_TURNS.has(body.method)
-          ? await mergeSessionSkillInputsIntoThreadResult(sanitizedResult)
+          ? await annotateSessionThreadResult(sanitizedResult)
           : sanitizedResult
 
 	        if (THREAD_METHODS_WITH_THREAD_SNAPSHOT.has(body.method)) {
@@ -7590,7 +7630,7 @@ export function createCodexBridgeMiddleware(): CodexBridgeMiddleware {
             },
           }
           const sanitized = await sanitizeThreadTurnsInlinePayloads('thread/read', pagedResult)
-          const result = await mergeSessionSkillInputsIntoThreadResult(sanitized)
+          const result = await annotateSessionThreadResult(sanitized)
 
           setJson(res, 200, {
             result,

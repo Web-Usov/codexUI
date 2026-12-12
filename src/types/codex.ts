@@ -206,6 +206,8 @@ export type UiPlanData = {
 
 export type UiMessage = {
   id: string
+  sentAtMs?: number
+  timeSource?: 'turnStart' | 'turnEnd'
   role: 'user' | 'assistant' | 'system'
   text: string
   images?: string[]

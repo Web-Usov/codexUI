@@ -417,3 +417,19 @@ describe('automation TOML handling', () => {
     expect(toAutomationApiRecord(automation as NonNullable<typeof automation>)).not.toHaveProperty('extraTomlLines')
   })
 })
+
+it('recovers per-message times in role order without shifting partial history', () => {
+  const turns = [{ id: 'a', items: [{ type: 'userMessage' }, { type: 'agentMessage' }, { type: 'agentMessage' }] }]
+  const log = ['task_started', 'user_message', 'agent_message', 'agent_message'].map((type, i) =>
+    JSON.stringify({ type: 'event_msg', timestamp: `2026-12-12T10:0${i}:00Z`, payload: { type, turn_id: 'a' } }))
+  expect(mergeSessionSkillInputsIntoTurns(turns, log.join('\n'))).toEqual([{ id: 'a', items: [
+    { type: 'userMessage', createdAt: '2026-12-12T10:01:00Z' },
+    { type: 'agentMessage', createdAt: '2026-12-12T10:02:00Z' },
+    { type: 'agentMessage', createdAt: '2026-12-12T10:03:00Z' },
+  ] }])
+  expect(mergeSessionSkillInputsIntoTurns(turns, log.slice(0, 3).join('\n'))).toEqual([{ id: 'a', items: [
+    { type: 'userMessage', createdAt: '2026-12-12T10:01:00Z' },
+    { type: 'agentMessage' }, { type: 'agentMessage' },
+  ] }])
+  expect(turns[0].items[0]).not.toHaveProperty('createdAt')
+})
