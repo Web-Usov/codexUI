@@ -1692,6 +1692,8 @@ export type StartedThread = {
 }
 
 export type ForkedThread = {
+  turnIndexByTurnId: ThreadTurnIndexById
+  hasMoreOlder: boolean
   agentEvents: AgentEvent[]
   threadId: string
   cwd: string
@@ -1723,35 +1725,37 @@ export async function startThread(cwd?: string, model?: string): Promise<Started
   }
 }
 
-export async function forkThread(threadId: string): Promise<ForkedThread>
-export async function forkThread(threadId: string, cwd: string | undefined, model: string | undefined): Promise<StartedThread>
-export async function forkThread(
+export async function forkThreadHistory(
   threadId: string,
-  cwd?: string,
-  model?: string,
-): Promise<StartedThread | ForkedThread> {
-  if (arguments.length <= 1) {
-    try {
-      const payload = await callRpc<ThreadForkResponse & ThreadReadResponse & { thread?: { id?: string; cwd?: string } }>('thread/fork', {
-        threadId,
-        persistExtendedHistory: true,
-      })
-      const forkedThreadId = normalizeThreadIdFromPayload(payload)
-      if (!forkedThreadId) {
-        throw new Error('thread/fork did not return a thread id')
-      }
-      return {
-        threadId: forkedThreadId,
-        cwd: normalizeThreadCwdFromPayload(payload),
-        model: normalizeThreadModelFromPayload(payload),
-        agentEvents: agentEventsForTurns(payload.thread.turns),
-        messages: normalizeThreadMessagesV2(payload, readThreadTurnStartIndex(payload)),
-      }
-    } catch (error) {
-      throw normalizeCodexApiError(error, `Failed to fork thread ${threadId}`, 'thread/fork')
-    }
+  boundary: { beforeTurnId: string; turnIndex: number } | { lastTurnId: string; turnIndex: number },
+): Promise<ForkedThread> {
+  const { turnIndex, ...selector } = boundary
+  const payload = await callRpc<ThreadForkResponse>('thread/fork', {
+    threadId, ...selector, persistExtendedHistory: true,
+  })
+  const forkId = normalizeThreadIdFromPayload(payload).trim()
+  const offset = readThreadTurnStartIndex(payload)
+  const turns = payload.thread?.turns
+  const count = 'beforeTurnId' in boundary ? turnIndex : turnIndex + 1
+  // Older servers can silently ignore a fork boundary. Never send into a full
+  // copy by mistake, nor attempt to truncate the source thread.
+  if (!forkId || forkId === threadId || !Array.isArray(turns) || offset + turns.length !== count
+    || ('beforeTurnId' in boundary && turns.some(turn => turn.id === boundary.beforeTurnId))
+    || ('lastTurnId' in boundary && turns.at(-1)?.id !== boundary.lastTurnId)) {
+    throw new Error('Unexpected thread fork boundary')
   }
+  return {
+    threadId: forkId,
+    cwd: normalizeThreadCwdFromPayload(payload),
+    model: normalizeThreadModelFromPayload(payload),
+    agentEvents: agentEventsForTurns(turns),
+    messages: normalizeThreadMessagesV2(payload, offset),
+    turnIndexByTurnId: buildTurnIndexByTurnId(payload, offset),
+    hasMoreOlder: offset > 0,
+  }
+}
 
+export async function forkThread(threadId: string, cwd?: string, model?: string): Promise<StartedThread> {
   try {
     const normalizedThreadId = threadId.trim()
     if (!normalizedThreadId) {

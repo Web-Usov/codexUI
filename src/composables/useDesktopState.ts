@@ -9,6 +9,7 @@ import {
 
   archiveThread,
   forkThread,
+  forkThreadHistory,
   getAvailableCollaborationModes,
   getAccountRateLimits,
   renameThread,
@@ -22,7 +23,6 @@ import {
   interruptThreadTurn,
   pickCodexRateLimitSnapshot,
   replyToServerRequest,
-  revertThreadFileChanges,
   rollbackThread,
   getThreadGroupsPage,
   getThreadQueueState,
@@ -1529,7 +1529,6 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
   const isSendingMessage = ref(false)
   const isInterruptingTurn = ref(false)
   const isUpdatingSpeedMode = ref(false)
-  const isRollingBack = ref(false)
 
   const error = ref('')
   const isPolling = ref(false)
@@ -4890,80 +4889,47 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
     }
   }
 
-  async function forkThreadFromTurn(threadId: string, turnIndex: number): Promise<string> {
-    const normalizedThreadId = threadId.trim()
-    if (!normalizedThreadId || !Number.isInteger(turnIndex) || turnIndex < 0) return ''
-
-    if (inProgressById.value[normalizedThreadId] === true) {
-      error.value = 'Finish the current turn before forking from a response.'
+  async function forkThreadFromTurn(threadId: string, turnIndex: number, beforeTurnId?: string): Promise<string> {
+    if (!threadId || !Number.isInteger(turnIndex) || turnIndex < 0 || threadId !== selectedThreadId.value) return ''
+    if (inProgressById.value[threadId] || isSendingMessage.value) {
+      error.value = t('Finish the current turn before editing.')
       return ''
     }
 
-    if (loadedMessagesByThreadId.value[normalizedThreadId] !== true) {
-      try {
-        await loadMessages(normalizedThreadId)
-      } catch (unknownError) {
-        error.value = unknownError instanceof Error ? unknownError.message : 'Unknown application error'
-        return ''
-      }
-    }
-
-    const sourceMessages = persistedMessagesByThreadId.value[normalizedThreadId] ?? []
-    let lastTurnIndex = -1
-    for (const message of sourceMessages) {
-      if (typeof message.turnIndex === 'number' && Number.isFinite(message.turnIndex)) {
-        lastTurnIndex = Math.max(lastTurnIndex, message.turnIndex)
-      }
-    }
-
-    if (lastTurnIndex >= 0 && turnIndex > lastTurnIndex) return ''
-
-    const sourceThread = flattenThreads(sourceGroups.value).find((row) => row.id === normalizedThreadId) ?? null
-
+    const source = selectedThread.value
+    const anchor = persistedMessagesByThreadId.value[threadId]?.find(row =>
+      row.turnIndex === turnIndex && row.turnId && (!beforeTurnId || (row.role === 'user' && row.turnId === beforeTurnId)))
+    if (!anchor?.turnId) return ''
+    const session = queueSession
+    const model = readModelIdForThread(threadId)
+    const provider = readProviderIdForThread(threadId)
+    const mode = selectedCollaborationMode.value
+    const effort = reasoningEffortForThread(threadId, model)
     try {
       error.value = ''
-      const forked = await forkThread(normalizedThreadId)
-      const forkedThreadId = forked.threadId.trim()
-      if (!forkedThreadId) return ''
+      const forked = await forkThreadHistory(threadId, beforeTurnId
+        ? { beforeTurnId, turnIndex }
+        : { lastTurnId: anchor.turnId, turnIndex })
+      if (session !== queueSession || selectedThreadId.value !== threadId) return ''
 
-      const forkedCwd = forked.cwd.trim() || sourceThread?.cwd?.trim() || ''
-      const forkedThreadTitle = toForkedThreadTitle(sourceThread?.title || sourceThread?.preview || 'Untitled thread')
-      insertOptimisticThread(forkedThreadId, forkedCwd, forkedThreadTitle)
-      setThreadModelId(forkedThreadId, forked.model)
-      agentEventsByThread.value[forkedThreadId] = forked.agentEvents
-      setPersistedMessagesForThread(forkedThreadId, forked.messages)
-      loadedMessagesByThreadId.value = {
-        ...loadedMessagesByThreadId.value,
-        [forkedThreadId]: true,
-      }
-      resumedThreadById.value = {
-        ...resumedThreadById.value,
-        [forkedThreadId]: true,
-      }
-      clearLivePlansForThread(forkedThreadId)
-      setLiveAgentMessagesForThread(forkedThreadId, [])
-      clearLiveReasoningForThread(forkedThreadId)
-      if (liveCommandsByThreadId.value[forkedThreadId]) {
-        liveCommandsByThreadId.value = omitKey(liveCommandsByThreadId.value, forkedThreadId)
-      }
-      setTurnSummaryForThread(forkedThreadId, null)
-      setTurnActivityForThread(forkedThreadId, null)
-      setTurnErrorForThread(forkedThreadId, null)
-      setThreadInProgress(forkedThreadId, false)
-
-      const turnsToRollback = lastTurnIndex - turnIndex
-      if (turnsToRollback > 0) {
-        const rollback = await rollbackThread(forkedThreadId, turnsToRollback)
-        setPersistedMessagesForThread(forkedThreadId, rollback.messages)
-        agentEventsByThread.value[forkedThreadId] = rollback.agentEvents
-      }
-
-      await renameThreadById(forkedThreadId, forkedThreadTitle)
-      setSelectedThreadId(forkedThreadId)
-      void loadThreads().catch(() => {})
-      return forkedThreadId
+      const id = forked.threadId
+      const title = toForkedThreadTitle(source?.title || source?.preview || 'Untitled thread')
+      insertOptimisticThread(id, forked.cwd || source?.cwd || '', title)
+      setThreadModelProviderId(id, provider)
+      setThreadModelId(id, model || forked.model)
+      setSelectedReasoningEffortForThread(id, effort)
+      setSelectedCollaborationModeForThread(id, mode)
+      agentEventsByThread.value[id] = forked.agentEvents
+      setPersistedMessagesForThread(id, forked.messages)
+      replaceTurnIndexLookupForThread(id, forked.turnIndexByTurnId)
+      hasMoreOlderMessagesByThreadId.value = { ...hasMoreOlderMessagesByThreadId.value, [id]: forked.hasMoreOlder }
+      loadedMessagesByThreadId.value = { ...loadedMessagesByThreadId.value, [id]: true }
+      resumedThreadById.value = { ...resumedThreadById.value, [id]: true }
+      lastMessageLoadAtByThreadId.set(id, Date.now())
+      void renameThreadById(id, title)
+      return id
     } catch (unknownError) {
-      error.value = unknownError instanceof Error ? unknownError.message : 'Unknown application error'
+      error.value = unknownError instanceof Error ? unknownError.message : 'Failed to fork thread'
       return ''
     }
   }
@@ -5370,48 +5336,6 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
       error.value = errorMessage
     } finally {
       isInterruptingTurn.value = false
-    }
-  }
-
-  async function rollbackSelectedThread(turnId: string): Promise<void> {
-    const threadId = selectedThreadId.value
-    if (!threadId) return
-    if (isRollingBack.value) return
-    if (!turnId.trim()) return
-
-    const persisted = persistedMessagesByThreadId.value[threadId] ?? []
-    const matchedMessage = persisted.find((message) => message.turnId === turnId)
-    const turnIndex = typeof matchedMessage?.turnIndex === 'number' ? matchedMessage.turnIndex : -1
-    if (turnIndex < 0) return
-    const maxTurnIndex = persisted.reduce((max, m) => (typeof m.turnIndex === 'number' && m.turnIndex > max ? m.turnIndex : max), -1)
-    if (maxTurnIndex < 0 || turnIndex > maxTurnIndex) return
-    const numTurns = maxTurnIndex - turnIndex + 1
-    if (numTurns < 1) return
-
-    isRollingBack.value = true
-    error.value = ''
-    try {
-      const threadCwd = selectedThread.value?.cwd?.trim() ?? ''
-      if (threadCwd) {
-        await revertThreadFileChanges(threadId, turnId, threadCwd)
-      }
-      const rollback = await rollbackThread(threadId, numTurns)
-      setPersistedMessagesForThread(threadId, rollback.messages)
-      agentEventsByThread.value[threadId] = rollback.agentEvents
-      setLiveAgentMessagesForThread(threadId, [])
-      clearLiveReasoningForThread(threadId)
-      if (liveCommandsByThreadId.value[threadId]) {
-        liveCommandsByThreadId.value = omitKey(liveCommandsByThreadId.value, threadId)
-      }
-      setTurnSummaryForThread(threadId, null)
-      setTurnActivityForThread(threadId, null)
-      setTurnErrorForThread(threadId, null)
-      pendingThreadsRefresh = true
-      await syncFromNotifications()
-    } catch (unknownError) {
-      error.value = unknownError instanceof Error ? unknownError.message : 'Failed to rollback thread'
-    } finally {
-      isRollingBack.value = false
     }
   }
 
@@ -5857,7 +5781,6 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
     isSendingMessage,
     isInterruptingTurn,
     isUpdatingSpeedMode,
-    isRollingBack,
 
     error,
     refreshAll,
@@ -5872,7 +5795,6 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
     renameThreadById,
     forkThreadById,
     forkThreadFromTurn,
-    rollbackSelectedThread,
 
     sendMessageToSelectedThread,
     sendMessageToNewThread,

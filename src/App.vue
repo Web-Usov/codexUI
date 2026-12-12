@@ -1027,7 +1027,11 @@
                     :is-loading-persisted-above="isLoadingOlderMessages"
                     :load-earlier-messages="loadOlderMessages"
                     @fork-thread="onForkThreadFromMessage"
-                    @rollback="onRollback"
+                    :versions="messageVersions"
+                    :edit-busy="isCreatingVersion" :thread-busy="isSelectedThreadInProgress"
+                    :edit-error="editError"
+                    @begin-edit="editError = ''" @edit="onEditMessage"
+                    @open-version="onSelectThread"
                     @implement-plan="onImplementPlan"
                     @respond-server-request="onRespondServerRequest" />
                 </div>
@@ -1298,8 +1302,9 @@ import {
   switchAccount,
   setThreadGoal,
 } from './api/codexGateway'
-import type { ReasoningEffort, SpeedMode, UiAccountEntry, UiRateLimitWindow, UiServerRequest, UiServerRequestReply, UiThreadAutomation, UiThreadTokenUsage } from './types/codex'
-import type { SubmissionReceipt } from './components/content/composerRecovery'
+import type { ReasoningEffort, SpeedMode, UiMessage, UiAccountEntry, UiRateLimitWindow, UiServerRequest, UiServerRequestReply, UiThreadAutomation, UiThreadTokenUsage } from './types/codex'
+import { linkMessageVersion, loadMessageVersions } from './utils/messageVersions'
+import { composerRecovery, type SubmissionReceipt } from './components/content/composerRecovery'
 import type { ComposerDraftPayload, SubmitPayload, ThreadComposerExposed } from './components/content/ThreadComposer.vue'
 import type { GitCommitFileChange, GitCommitOption, LocalDirectoryEntry, TelegramStatus, ThreadGoal, ThreadGoalStatus, ThreadTerminalQuickCommand, WorktreeBranchOption } from './api/codexGateway'
 import { getFreeModeStatus, setFreeMode, setFreeModeCustomKey, setCustomProvider } from './api/codexGateway'
@@ -1549,7 +1554,6 @@ const {
   startPolling,
   stopPolling,
   primeSelectedThread,
-  rollbackSelectedThread,
 } = useDesktopState(notify)
 
 const route = useRoute()
@@ -4312,21 +4316,53 @@ function onInterruptTurn(): void {
   void interruptSelectedThreadTurn()
 }
 
-function onRollback(payload: { turnId: string }): void {
-  const targetTurnId = payload.turnId.trim()
-  if (targetTurnId.length > 0) {
-    const rollbackUserMessage = [...filteredMessages.value]
-      .reverse()
-      .find((message) => (
-        message.role === 'user'
-        && (message.turnId?.trim() ?? '') === targetTurnId
-        && message.text.trim().length > 0
-      ))
-    if (rollbackUserMessage?.text && threadComposerRef.value) {
-      threadComposerRef.value.appendTextToDraft(rollbackUserMessage.text)
-    }
+const versionGroups = ref(loadMessageVersions())
+const messageVersions = computed(() => {
+  const byIndex: Record<number, string[]> = {}
+  for (const group of versionGroups.value) {
+    if (group.threads.includes(selectedThreadId.value)) byIndex[group.turnIndex] = group.threads
   }
-  void rollbackSelectedThread(payload.turnId)
+  return byIndex
+})
+const editError = ref('')
+const isCreatingVersion = ref(false)
+
+async function onEditMessage(message: UiMessage, text: string): Promise<void> {
+  const source = selectedThreadId.value
+  if (isCreatingVersion.value || !source || source !== routeThreadId.value || !message.turnId || message.turnIndex == null) return
+  isCreatingVersion.value = true
+  editError.value = ''
+  try {
+    const id = await forkThreadFromTurn(source, message.turnIndex, message.turnId)
+    if (source !== routeThreadId.value || selectedThreadId.value !== source) return
+    if (!id) {
+      editError.value = isSelectedThreadInProgress.value
+        ? t('Finish the current turn before editing.')
+        : t('Could not create a version. Your original chat is unchanged.')
+      return
+    }
+    const draft: ComposerDraftPayload = {
+      text, imageUrls: message.images ?? [], skills: message.skills ?? [],
+      fileAttachments: (message.fileAttachments ?? []).map(file => ({ ...file, fsPath: file.path })),
+    }
+    const receipt = composerRecovery.begin(id, draft)
+    try {
+      await router.push({ name: 'thread', params: { threadId: id } })
+      await nextTick()
+      if (routeThreadId.value !== id || selectedThreadId.value !== id) {
+        receipt.complete(false)
+        return
+      }
+      versionGroups.value = linkMessageVersion(versionGroups.value, source, id, message.turnIndex)
+      scheduleMobileConversationJumpToLatest()
+      receipt.complete(await sendMessageToSelectedThread(text, draft.imageUrls, draft.skills, 'steer', draft.fileAttachments))
+    } catch {
+      receipt.complete(false)
+      editError.value = t('Could not send this version.')
+    }
+  } finally {
+    isCreatingVersion.value = false
+  }
 }
 
 function onImplementPlan(payload: { turnId: string }): void {
