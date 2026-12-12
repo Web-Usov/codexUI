@@ -5014,6 +5014,9 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
     const nextText = text.trim()
     if (!threadId || (!nextText && imageUrls.length === 0 && fileAttachments.length === 0)) return false
 
+    const model = readModelIdForThread(threadId)
+    const effort = reasoningEffortForThread(threadId, model)
+    const collaborationMode = collaborationModeOverride ?? selectedCollaborationMode.value
     const reply = await maybeReplyToPendingUserInputRequest(threadId, nextText, imageUrls, skills, fileAttachments)
     if (reply !== undefined) return reply
 
@@ -5039,13 +5042,9 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
         imageUrls,
         skills,
         fileAttachments,
-        model: readModelIdForThread(threadId),
-        effort: reasoningEffortForThread(threadId),
-        collaborationMode: collaborationModeOverride === 'plan'
-          ? 'plan'
-          : collaborationModeOverride === 'default'
-            ? 'default'
-            : selectedCollaborationMode.value,
+        model,
+        effort,
+        collaborationMode,
       })
       return persistQueueState({ ...queuedMessagesByThreadId.value, [threadId]: nextQueue })
     }
