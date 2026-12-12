@@ -459,6 +459,7 @@ const ru: Record<string, string> = {
   'Codex reply ready': 'Ответ Codex готов',
   'Codex needs approval': 'Codex ждёт подтверждения',
   'Codex needs a response': 'Codex ждёт ответа',
+  'Image': 'Изображение',
   'New': 'Создать',
   'Copy': 'Копировать',
   'Copied': 'Скопировано',

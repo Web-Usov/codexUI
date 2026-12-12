@@ -14,6 +14,7 @@ import { writeFile } from 'node:fs/promises'
 import { handleAccountRoutes } from './accountRoutes.js'
 import { buildAppServerArgs } from './appServerRuntimeConfig.js'
 import { callRpcWithRateLimitDecodeRecovery } from './rateLimitDecodeRecovery.js'
+import { makeThreadTitle } from '../utils/threadTitle.js'
 import { createJsonRpcLineReader } from './jsonRpcLineReader.js'
 import { handleReviewRoutes } from './reviewGit.js'
 import { handleSkillsRoutes } from './skillsRoutes.js'
@@ -7471,7 +7472,7 @@ export function createCodexBridgeMiddleware(): CodexBridgeMiddleware {
 	        }
 
 	        if (body.method === 'generate-thread-title') {
-	          setJson(res, 200, { result: { title: '' } })
+	          setJson(res, 200, { result: { title: makeThreadTitle(readNonEmptyString(asRecord(body.params)?.prompt)) } })
 	          return
 	        }
 

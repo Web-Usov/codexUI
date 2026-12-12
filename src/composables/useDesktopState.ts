@@ -1,3 +1,5 @@
+import { makeThreadTitle } from '../utils/threadTitle'
+import { t } from './useUiLanguage'
 import type { ThreadAlert } from './useThreadNotifications'
 import type { ZenModelMetadata } from '../types/zenModels'
 import { computed, ref } from 'vue'
@@ -28,7 +30,6 @@ import {
   setWorkspaceRootsState,
   getThreadTitleCache,
   persistThreadTitle,
-  generateThreadTitle,
   resumeThread,
 
   startThread,
@@ -4213,22 +4214,6 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
     }
   }
 
-  async function requestThreadTitleGeneration(threadId: string, prompt: string, cwd: string | null): Promise<void> {
-    if (threadTitleById.value[threadId]) return
-    const trimmed = prompt.trim()
-    if (!trimmed) return
-    const truncated = trimmed.length > 300 ? trimmed.slice(0, 300) : trimmed
-    try {
-      const title = await generateThreadTitle(truncated, cwd)
-      if (!title || threadTitleById.value[threadId]) return
-      threadTitleById.value = { ...threadTitleById.value, [threadId]: title }
-      applyThreadFlags()
-      void persistThreadTitle(threadId, title)
-    } catch {
-      // Title generation is best-effort.
-    }
-  }
-
   function filterGroupsByWorkspaceRoots(
     groups: UiProjectGroup[],
     rootsState: WorkspaceRootsState | null,
@@ -5099,7 +5084,12 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
       }
       if (!threadId) return ''
 
-      insertOptimisticThread(threadId, targetCwd, nextText || '[Image]')
+      const title = makeThreadTitle(nextText) || makeThreadTitle(fileAttachments[0]?.label ?? '') || t('Image')
+      if (!threadTitleById.value[threadId]) {
+        threadTitleById.value = { ...threadTitleById.value, [threadId]: title }
+        void persistThreadTitle(threadId, title)
+      }
+      insertOptimisticThread(threadId, targetCwd, nextText || title)
       appendOptimisticUserMessage(threadId, nextText, imageUrls, skills, fileAttachments)
       blockInterruptUntilThreadIsPersisted(threadId)
       resumedThreadById.value = {
@@ -5122,9 +5112,6 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
       )
       setTurnErrorForThread(threadId, null)
       setThreadInProgress(threadId, true)
-      const capturedThreadId = threadId
-      const capturedCwd = targetCwd || null
-      const capturedPrompt = nextText
       void startTurnForThread(threadId, nextText, imageUrls, skills, fileAttachments, selectedMode)
         .catch((unknownError) => {
           shouldAutoScrollOnNextAgentEvent = false
@@ -5137,7 +5124,6 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
         .finally(() => {
           isSendingMessage.value = false
         })
-      void requestThreadTitleGeneration(capturedThreadId, capturedPrompt, capturedCwd)
       return threadId
     } catch (unknownError) {
       shouldAutoScrollOnNextAgentEvent = false
