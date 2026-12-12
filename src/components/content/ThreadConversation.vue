@@ -4738,7 +4738,7 @@ onBeforeUnmount(() => {
 }
 
 .message-text-flow :deep(.message-bold-text) {
-  @apply font-semibold text-slate-900;
+  @apply font-semibold;
 }
 
 .message-text-flow :deep(.message-italic-text) {
@@ -4776,7 +4776,7 @@ onBeforeUnmount(() => {
 
 .message-text-flow :deep(.message-file-link),
 .message-file-link {
-  @apply text-sm leading-relaxed text-[#0969da] no-underline hover:text-[#1f6feb] hover:underline underline-offset-2;
+  @apply text-[#0969da] no-underline hover:text-[#1f6feb] hover:underline underline-offset-2;
 }
 
 .file-link-context-menu {

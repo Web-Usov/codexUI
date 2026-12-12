@@ -697,6 +697,7 @@
   @apply text-zinc-400;
 }
 
+:root.dark .message-text-flow .message-bold-text,
 :root.dark .message-bold-text {
   @apply text-zinc-100;
 }
@@ -705,6 +706,7 @@
   @apply text-zinc-200;
 }
 
+:root.dark .message-text-flow .message-strikethrough-text,
 :root.dark .message-strikethrough-text {
   @apply text-zinc-400;
 }
@@ -1448,6 +1450,7 @@
   @apply border-zinc-600 bg-zinc-800;
 }
 
+:root.dark .message-text-flow .message-file-link,
 :root.dark .message-file-link {
   @apply text-blue-400 hover:text-blue-300;
 }

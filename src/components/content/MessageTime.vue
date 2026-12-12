@@ -36,6 +36,8 @@ const tooltip = computed(() => {
 </script>
 
 <style scoped>
+@reference "tailwindcss";
+
 .message-time {
   @apply whitespace-nowrap text-[11px] leading-4 tabular-nums text-slate-500;
 }
