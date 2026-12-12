@@ -5232,11 +5232,18 @@ async function withThreadQueueStateUpdate<T>(
   return run
 }
 
-async function writeThreadQueueState(nextState: ThreadQueueState): Promise<void> {
-  await withThreadQueueStateUpdate(() => ({
-    nextState: normalizeThreadQueueState(nextState),
-    result: undefined,
-  }))
+function queueRevision(state: ThreadQueueState): string {
+  return '"' + createHash('sha256').update(JSON.stringify(state)).digest('hex') + '"'
+}
+
+class QueueConflict extends Error {}
+
+// Check under the same lock used by the processor to pop the next turn.
+async function writeThreadQueueState(nextState: ThreadQueueState, expected: string): Promise<string> {
+  return withThreadQueueStateUpdate(current => {
+    if (queueRevision(current) !== expected) throw new QueueConflict()
+    return { nextState, result: queueRevision(nextState) }
+  })
 }
 
 async function appendThreadQueuedMessage(threadId: string, message: StoredQueuedMessage): Promise<void> {
@@ -7992,6 +7999,8 @@ export function createCodexBridgeMiddleware(): CodexBridgeMiddleware {
 
       if (req.method === 'GET' && url.pathname === '/codex-api/thread-queue-state') {
         const state = await readThreadQueueState()
+        res.setHeader('Cache-Control', 'no-store')
+        res.setHeader('ETag', queueRevision(state))
         setJson(res, 200, { data: state })
         return
       }
@@ -8596,7 +8605,19 @@ export function createCodexBridgeMiddleware(): CodexBridgeMiddleware {
           setJson(res, 400, { error: 'Invalid body: expected object' })
           return
         }
-        await writeThreadQueueState(normalizeThreadQueueState(record))
+        const expected = req.headers['if-match']
+        if (!expected) {
+          setJson(res, 428, { error: 'Reload the queue before saving' })
+          return
+        }
+        try {
+          const revision = await writeThreadQueueState(normalizeThreadQueueState(record), expected)
+          res.setHeader('ETag', revision)
+        } catch (error) {
+          if (!(error instanceof QueueConflict)) throw error
+          setJson(res, 412, { error: 'The queue has changed' })
+          return
+        }
         void backendQueueProcessor.scheduleAllQueuedThreads()
         setJson(res, 200, { ok: true })
         return

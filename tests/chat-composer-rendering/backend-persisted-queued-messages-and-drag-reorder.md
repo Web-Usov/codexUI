@@ -76,3 +76,7 @@ Disable transport overrides, discard recovery copies, clear drafts and remove di
 ### Queue controls on narrow screens
 
 Open a disposable chat with a pending message at 375×812 and 768×1024 in light and dark themes. Check that the preview, drag handle and actions remain legible without horizontal scrolling and that the queue matches the composer background. Remove the test message and restore the original theme.
+
+### Concurrent queue edits
+
+Use two freshly loaded tabs in a disposable project with a long running turn. Queue one prompt in each tab without refreshing. Verify the second stale PUT returns 412, the first message survives, the stale tab refreshes and offers the unconfirmed text for manual recovery. A pre-upgrade tab without If-Match receives 428 and must reload. Discard the test copy and remove the queued prompt before ending the test turn.

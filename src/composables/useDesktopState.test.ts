@@ -79,10 +79,12 @@ function installTestWindow(initialStorage: Record<string, string> = {}) {
   })
 }
 
+const snapshot = (state: unknown, revision = 'r1') => ({ state, revision })
+
 beforeEach(() => {
   vi.clearAllMocks()
-  gatewayMocks.getThreadQueueState.mockResolvedValue({})
-  gatewayMocks.setThreadQueueState.mockResolvedValue(undefined)
+  gatewayMocks.getThreadQueueState.mockResolvedValue(snapshot({}))
+  gatewayMocks.setThreadQueueState.mockResolvedValue('r2')
   gatewayMocks.getThreadTitleCache.mockResolvedValue({ titles: {} })
   gatewayMocks.getWorkspaceRootsState.mockRejectedValue(new Error('no workspace roots state'))
 })
@@ -613,7 +615,7 @@ describe('thinking effort preferences', () => {
       'thread-queue': [expect.objectContaining({
         text: 'queued request', model: 'gpt-6.1-sol', effort: 'xhigh',
       })],
-    })
+    }, 'r1')
   })
 })
 
@@ -1562,7 +1564,7 @@ describe('backend-owned message queues', () => {
 
   it('keeps queue ownership after a failed delete for both edit and steer', async () => {
     const message = row('owned')
-    gatewayMocks.getThreadQueueState.mockResolvedValueOnce({ chat: [message] })
+    gatewayMocks.getThreadQueueState.mockResolvedValueOnce(snapshot({ chat: [message] }))
     gatewayMocks.setThreadQueueState.mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline'))
     const state = useDesktopState()
     state.primeSelectedThread('chat')
@@ -1577,9 +1579,9 @@ describe('backend-owned message queues', () => {
   })
 
   it('recovers the dequeued message manually if navigation interrupts a delayed delete', async () => {
-    gatewayMocks.getThreadQueueState.mockResolvedValueOnce({ chat: [row('moving')] })
+    gatewayMocks.getThreadQueueState.mockResolvedValueOnce(snapshot({ chat: [row('moving')] }))
     let saved!: () => void
-    gatewayMocks.setThreadQueueState.mockReturnValueOnce(new Promise<void>(resolve => { saved = resolve }))
+    gatewayMocks.setThreadQueueState.mockReturnValueOnce(new Promise<string>(resolve => { saved = () => resolve('r2') }))
     const state = useDesktopState()
     state.primeSelectedThread('chat')
     await state.refreshAll(refresh)
@@ -1596,7 +1598,7 @@ describe('backend-owned message queues', () => {
 
   it('recovers an unacknowledged steer with the original attachments', async () => {
     const message = { ...row('image'), imageUrls: ['/file.png'] }
-    gatewayMocks.getThreadQueueState.mockResolvedValueOnce({ chat: [message] })
+    gatewayMocks.getThreadQueueState.mockResolvedValueOnce(snapshot({ chat: [message] }))
     gatewayMocks.resumeThread.mockResolvedValue({ messages: [], model: 'gpt-6.1-sol', modelProvider: 'openai' })
     gatewayMocks.startThreadTurn.mockResolvedValueOnce('')
     const state = useDesktopState()
@@ -1612,7 +1614,7 @@ describe('backend-owned message queues', () => {
 
   it('does not turn a confirmed write into a failed send after polling restarts', async () => {
     let saved!: () => void
-    gatewayMocks.setThreadQueueState.mockReturnValueOnce(new Promise<void>(resolve => { saved = resolve }))
+    gatewayMocks.setThreadQueueState.mockReturnValueOnce(new Promise<string>(resolve => { saved = () => resolve('r2') }))
     const state = useDesktopState()
     state.primeSelectedThread('chat')
     await state.refreshAll()
@@ -1646,14 +1648,14 @@ describe('backend-owned message queues', () => {
     let finish!: (data: unknown) => void
     gatewayMocks.getThreadQueueState
       .mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
-      .mockResolvedValueOnce({ chat: [row('current')] })
+      .mockResolvedValueOnce(snapshot({ chat: [row('current')] }))
     const state = useDesktopState()
     state.primeSelectedThread('chat')
     const stale = state.refreshAll(refresh)
     state.stopPolling()
     state.startPolling()
     await state.refreshAll(refresh)
-    finish({ chat: [row('previous')] })
+    finish(snapshot({ chat: [row('previous')] }))
     await stale
     expect(state.selectedThreadQueuedMessages.value).toEqual([row('current')])
     expect(gatewayMocks.getThreadQueueState).toHaveBeenCalledTimes(2)
@@ -1666,7 +1668,7 @@ describe('backend-owned message queues', () => {
     gatewayMocks.getThreadQueueState
       .mockRejectedValueOnce(new Error('offline'))
       .mockRejectedValueOnce(new Error('still offline'))
-      .mockResolvedValueOnce({ chat: [row('first')], hidden: [row('keep')] })
+      .mockResolvedValueOnce(snapshot({ chat: [row('first')], hidden: [row('keep')] }))
     const state = useDesktopState()
     state.primeSelectedThread('chat')
     await state.refreshAll()
@@ -1679,16 +1681,16 @@ describe('backend-owned message queues', () => {
     expect(gatewayMocks.getThreadQueueState).toHaveBeenCalledTimes(3)
     expect(gatewayMocks.setThreadQueueState).toHaveBeenCalledWith({
       chat: [row('first'), expect.objectContaining({ text: 'next' })], hidden: [row('keep')],
-    })
+    }, 'r1')
   })
 
   it('ignores a stale turn refresh after local edits, writes in order and permits explicit emptying', async () => {
     const initial = { chat: [row('first'), row('second')] }
     let finish!: (data: unknown) => void
-    gatewayMocks.getThreadQueueState.mockResolvedValueOnce(initial)
+    gatewayMocks.getThreadQueueState.mockResolvedValueOnce(snapshot(initial))
       .mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
     let saved!: () => void
-    gatewayMocks.setThreadQueueState.mockReturnValueOnce(new Promise<void>(resolve => { saved = resolve }))
+    gatewayMocks.setThreadQueueState.mockReturnValueOnce(new Promise<string>(resolve => { saved = () => resolve('r2') }))
     const state = useDesktopState()
     await state.refreshAll(refresh)
     state.startPolling()
@@ -1700,24 +1702,38 @@ describe('backend-owned message queues', () => {
     state.reorderQueuedMessage('second', 'first')
     state.removeQueuedMessage('first')
     expect(gatewayMocks.setThreadQueueState).toHaveBeenCalledTimes(1)
-    expect(gatewayMocks.setThreadQueueState).toHaveBeenCalledWith({ chat: [row('second'), row('first')] })
+    expect(gatewayMocks.setThreadQueueState).toHaveBeenCalledWith({ chat: [row('second'), row('first')] }, 'r1')
     saved()
-    finish(initial)
+    finish(snapshot(initial))
     await vi.waitFor(() => expect(gatewayMocks.setThreadQueueState).toHaveBeenCalledTimes(2))
     expect(state.selectedThreadQueuedMessages.value).toEqual([row('second')])
     state.removeQueuedMessage('second')
-    expect(gatewayMocks.setThreadQueueState).toHaveBeenLastCalledWith({})
+    expect(gatewayMocks.setThreadQueueState).toHaveBeenLastCalledWith({}, 'r2')
     state.stopPolling()
   })
 
+  it('reloads a concurrent change without replaying the rejected write', async () => {
+    gatewayMocks.getThreadQueueState.mockResolvedValueOnce(snapshot({ chat: [row('original')] }))
+      .mockResolvedValueOnce(snapshot({ chat: [row('external')] }, 'new'))
+    gatewayMocks.setThreadQueueState.mockResolvedValueOnce(null)
+    const state = useDesktopState()
+    state.primeSelectedThread('chat')
+    await state.refreshAll()
+    expect(await state.sendMessageToSelectedThread('stale', [], [], 'queue')).toBe(false)
+    await vi.waitFor(() => expect(state.selectedThreadQueuedMessages.value).toEqual([row('external')]))
+    expect(gatewayMocks.setThreadQueueState).toHaveBeenCalledTimes(1)
+    await state.removeQueuedMessage('external')
+    expect(gatewayMocks.setThreadQueueState).toHaveBeenLastCalledWith({}, 'new')
+  })
+
   it('restores the last confirmed state and reports a failed enqueue', async () => {
-    gatewayMocks.getThreadQueueState.mockResolvedValueOnce({ chat: [row('keep')] })
+    gatewayMocks.getThreadQueueState.mockResolvedValueOnce(snapshot({ chat: [row('keep')] }))
     gatewayMocks.setThreadQueueState.mockRejectedValueOnce(new Error('offline'))
     const state = useDesktopState()
     state.primeSelectedThread('chat')
     await state.refreshAll()
     expect(await state.sendMessageToSelectedThread('retry', [], [], 'queue')).toBe(false)
     expect(state.selectedThreadQueuedMessages.value).toEqual([row('keep')])
-    expect(state.error.value).toBeTruthy()
+    expect(state.queueError.value).toBeTruthy()
   })
 })

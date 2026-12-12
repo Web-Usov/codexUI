@@ -2613,26 +2613,28 @@ function invalidateWorkspaceRootsStateCache(): void {
   cachedWorkspaceRootsState = null
 }
 
-export async function getThreadQueueState(): Promise<ThreadQueueState> {
+export async function getThreadQueueState(): Promise<{ state: ThreadQueueState; revision: string }> {
   const response = await fetch('/codex-api/thread-queue-state')
   const payload = (await response.json()) as unknown
   if (!response.ok) {
     throw new Error('Failed to load thread queue state')
   }
   const data = asRecord(asRecord(payload)?.data)
-  if (!data) throw new Error('Invalid thread queue state')
-  return normalizeThreadQueueState(data)
+  const revision = response.headers.get('etag')
+  if (!data || !revision) throw new Error('Invalid thread queue state')
+  return { state: normalizeThreadQueueState(data), revision }
 }
 
-export async function setThreadQueueState(nextState: ThreadQueueState): Promise<void> {
+export async function setThreadQueueState(nextState: ThreadQueueState, revision: string): Promise<string | null> {
   const response = await fetch('/codex-api/thread-queue-state', {
     method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'If-Match': revision },
     body: JSON.stringify(normalizeThreadQueueState(nextState)),
   })
-  if (!response.ok) {
-    throw new Error('Failed to save thread queue state')
-  }
+  if (response.status === 412) return null
+  const next = response.headers.get('etag')
+  if (!response.ok || !next) throw new Error('Failed to save thread queue state')
+  return next
 }
 
 export async function createWorktree(sourceCwd: string, baseBranch?: string): Promise<WorktreeCreateResult> {

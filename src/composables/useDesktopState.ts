@@ -1465,12 +1465,12 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
   }
   const queuedMessagesByThreadId = ref<Record<string, QueuedMessage[]>>({})
   type QueueSession = {
-    loaded: boolean
+    revision: string
     read?: Promise<void>
     write?: Promise<boolean>
     refreshTimer?: number
   }
-  let queueSession: QueueSession = { loaded: false }
+  let queueSession: QueueSession = { revision: '' }
   const eventUnreadByThreadId = ref<Record<string, boolean>>({})
   const availableModelIds = ref<string[]>([])
   const availableModelMetadata = ref<ZenModelMetadata[]>([])
@@ -1531,6 +1531,7 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
   const isInterruptingTurn = ref(false)
   const isUpdatingSpeedMode = ref(false)
 
+  const queueError = ref('')
   const error = ref('')
   const isPolling = ref(false)
   const hasLoadedThreads = ref(false)
@@ -4309,8 +4310,9 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
   // earlier GET overwrite a local edit. Serialize quick edits in the order received.
   function persistQueueState(next: ThreadQueueState): Promise<boolean> {
     const session = queueSession
-    if (!session.loaded) return Promise.resolve(false)
+    if (!session.revision) return Promise.resolve(false)
     session.read = undefined
+    queueError.value = ''
     const previous = queuedMessagesByThreadId.value
     const pending = session.write
     queuedMessagesByThreadId.value = next
@@ -4318,19 +4320,30 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
       if (pending && !await pending) return false
       if (session !== queueSession) return false
       try {
-        await setThreadQueueState(normalizeQueueStateForPersistence(next))
+        const revision = await setThreadQueueState(normalizeQueueStateForPersistence(next), session.revision)
+        if (revision === null) {
+          if (session === queueSession) {
+            session.revision = ''
+            queuedMessagesByThreadId.value = previous
+            queueError.value = 'The queue changed elsewhere. Check it before retrying.'
+          }
+          return false
+        }
+        session.revision = revision
         // An acknowledged write stays acknowledged across polling restarts.
         return true
       } catch {
         if (session === queueSession) {
           queuedMessagesByThreadId.value = previous
-          error.value = t('Could not save the message queue. Please try again.')
+          queueError.value = 'Could not save the message queue. Please try again.'
         }
         return false
       }
     }
     const write = save().finally(() => {
-      if (session.write === write) session.write = undefined
+      if (session.write !== write) return
+      session.write = undefined
+      if (session === queueSession && !session.revision) void loadPersistedQueueStateIfNeeded()
     })
     session.write = write
     return write
@@ -4338,16 +4351,16 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
 
   function loadPersistedQueueStateIfNeeded(force = false): Promise<void> {
     const session = queueSession
-    if (session.loaded && !force) return Promise.resolve()
+    if (session.revision && !force) return Promise.resolve()
     if (session.read) return session.read
     const load = async () => {
       if (session.write) await session.write
       if (session !== queueSession || session.write) return
       try {
-        const state = await getThreadQueueState()
+        const { state, revision } = await getThreadQueueState()
         if (session !== queueSession || session.read !== read) return
         queuedMessagesByThreadId.value = state
-        session.loaded = true
+        session.revision = revision
       } catch {
         // A failed startup read must remain retryable and must not enable PUT.
       }
@@ -4992,10 +5005,10 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
     const isInProgress = inProgressById.value[threadId] === true
 
     if (isInProgress && mode === 'queue') {
-      if (!session.loaded) await loadPersistedQueueStateIfNeeded()
+      if (!session.revision) await loadPersistedQueueStateIfNeeded()
       if (session !== queueSession || threadId !== selectedThreadId.value) return false
-      if (!session.loaded) {
-        error.value = t('Could not load the message queue. Please try again.')
+      if (!session.revision) {
+        queueError.value = 'Could not load the message queue. Please try again.'
         return false
       }
       const queue = queuedMessagesByThreadId.value[threadId] ?? []
@@ -5692,7 +5705,8 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
     if (queueSession.refreshTimer !== undefined && typeof window !== 'undefined') {
       window.clearTimeout(queueSession.refreshTimer)
     }
-    queueSession = { loaded: false }
+    queueSession = { revision: '' }
+    queueError.value = ''
     queuedMessagesByThreadId.value = {}
     codexRateLimit.value = null
     threadTokenUsageByThreadId.value = {}
@@ -5806,6 +5820,7 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
     isUpdatingSpeedMode,
 
     error,
+    queueError,
     refreshAll,
     refreshSkills,
     selectThread,

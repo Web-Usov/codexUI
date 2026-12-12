@@ -1041,6 +1041,9 @@
                     <span>{{ t(codexCliMissingError) }}</span>
                     <a class="visible-error-feedback" :href="feedbackMailto" @click="prepareFeedbackLink($event, codexCliMissingError)">{{ t('Send feedback') }}</a>
                   </div>
+                  <p v-if="queueError" role="alert" class="mx-auto max-w-full px-3 py-1 text-xs">
+                    {{ t(queueError) }}
+                  </p>
                   <QueuedMessages
                     :messages="selectedThreadQueuedMessages"
                     @edit="onEditQueuedMessage"
@@ -1522,6 +1525,7 @@ const {
   isSelectedThreadInterruptPending,
   isUpdatingSpeedMode,
   error: desktopError,
+  queueError,
   refreshAll,
   refreshSkills,
   selectThread,
