@@ -1,3 +1,4 @@
+import { agentEventsForItem, groupAgentEvents, hydrateAgentEvents, mergeAgentEvents, type AgentEvent } from '../api/normalizers/subagents'
 import type { ThreadAlert } from './useThreadNotifications'
 import type { ZenModelMetadata } from '../types/zenModels'
 import { computed, ref } from 'vue'
@@ -1437,6 +1438,8 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
   const projectGroups = ref<UiProjectGroup[]>([])
   const sourceGroups = ref<UiProjectGroup[]>([])
   const selectedThreadId = ref(loadSelectedThreadId())
+  const agentEventsByThread = ref<Record<string, AgentEvent[]>>({})
+  const selectedSubagents = computed(() => groupAgentEvents(agentEventsByThread.value[selectedThreadId.value] ?? []))
   const persistedMessagesByThreadId = ref<Record<string, UiMessage[]>>({})
   const livePlanMessagesByThreadId = ref<Record<string, UiMessage[]>>({})
   const liveAgentMessagesByThreadId = ref<Record<string, UiMessage[]>>({})
@@ -1920,8 +1923,9 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
       await applyFallbackModelSelection(threadId)
       // Remove the failed user turn before replaying on fallback model to avoid duplicated user messages.
       try {
-        const rolledBackMessages = await rollbackThread(threadId, 1)
-        setPersistedMessagesForThread(threadId, rolledBackMessages)
+        const rollback = await rollbackThread(threadId, 1)
+        setPersistedMessagesForThread(threadId, rollback.messages)
+        agentEventsByThread.value[threadId] = rollback.agentEvents
         clearLivePlansForThread(threadId)
         setLiveAgentMessagesForThread(threadId, [])
         clearLiveReasoningForThread(threadId)
@@ -2345,6 +2349,7 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
     loadedVersionByThreadId.value = pruneThreadStateMap(loadedVersionByThreadId.value, activeThreadIds)
     resumedThreadById.value = pruneThreadStateMap(resumedThreadById.value, activeThreadIds)
     turnIndexByTurnIdByThreadId.value = pruneThreadStateMap(turnIndexByTurnIdByThreadId.value, activeThreadIds)
+    agentEventsByThread.value = pruneThreadStateMap(agentEventsByThread.value, activeThreadIds)
     persistedMessagesByThreadId.value = pruneThreadStateMap(persistedMessagesByThreadId.value, activeThreadIds)
     liveAgentMessagesByThreadId.value = pruneThreadStateMap(liveAgentMessagesByThreadId.value, activeThreadIds)
     liveReasoningTextByThreadId.value = pruneThreadStateMap(liveReasoningTextByThreadId.value, activeThreadIds)
@@ -3875,6 +3880,14 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
     }
 
     const notificationThreadId = extractThreadIdFromNotification(notification)
+    if (notificationThreadId && (notification.method === 'item/started' || notification.method === 'item/completed')) {
+      const params = asRecord(notification.params)
+      const events = agentEventsForItem(readString(params?.turnId), params?.item)
+      if (events.length) {
+        const previous = agentEventsByThread.value[notificationThreadId] ?? []
+        agentEventsByThread.value[notificationThreadId] = mergeAgentEvents(previous, events)
+      }
+    }
     const notificationErrorState = readNotificationErrorState(notification)
     if (!notificationErrorState && notificationThreadId) {
       clearTransientTurnErrorForThread(notificationThreadId)
@@ -4499,6 +4512,7 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
         return
       }
 
+      const beforeLoad = agentEventsByThread.value[threadId] ?? []
       const needsResume = resumedThreadById.value[threadId] !== true
       const resumedThread = needsResume ? await resumeThread(threadId) : null
       const detail = resumedThread ?? await getThreadDetail(threadId)
@@ -4521,6 +4535,12 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
       }
 
       const { messages: nextMessages, inProgress, activeTurnId, turnIndexByTurnId } = detail
+      const current = agentEventsByThread.value[threadId] ?? []
+      if (detail.agentEvents?.length || current.length) {
+        agentEventsByThread.value[threadId] = hydrateAgentEvents(
+          beforeLoad, current, detail.agentEvents ?? [], Object.keys(turnIndexByTurnId ?? {}),
+        )
+      }
       hasMoreOlderMessagesByThreadId.value = {
         ...hasMoreOlderMessagesByThreadId.value,
         [threadId]: detail.hasMoreOlder === true,
@@ -4613,6 +4633,9 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
     try {
       const page = await getOlderThreadMessages(threadId, beforeTurnId)
       const previousPersisted = persistedMessagesByThreadId.value[threadId] ?? []
+      if (page.agentEvents?.length) {
+        agentEventsByThread.value[threadId] = mergeAgentEvents(page.agentEvents, agentEventsByThread.value[threadId] ?? [])
+      }
       const mergedMessages = mergeMessages(page.messages, previousPersisted, { preserveMissing: true })
       setPersistedMessagesForThread(threadId, mergedMessages)
       replaceTurnIndexLookupForThread(threadId, {
@@ -4872,6 +4895,7 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
       const forkedThreadTitle = toForkedThreadTitle(sourceThread?.title || sourceThread?.preview || 'Untitled thread')
       insertOptimisticThread(forkedThreadId, forkedCwd, forkedThreadTitle)
       setThreadModelId(forkedThreadId, forked.model)
+      agentEventsByThread.value[forkedThreadId] = forked.agentEvents
       setPersistedMessagesForThread(forkedThreadId, forked.messages)
       loadedMessagesByThreadId.value = {
         ...loadedMessagesByThreadId.value,
@@ -4894,8 +4918,9 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
 
       const turnsToRollback = lastTurnIndex - turnIndex
       if (turnsToRollback > 0) {
-        const rolledBackMessages = await rollbackThread(forkedThreadId, turnsToRollback)
-        setPersistedMessagesForThread(forkedThreadId, rolledBackMessages)
+        const rollback = await rollbackThread(forkedThreadId, turnsToRollback)
+        setPersistedMessagesForThread(forkedThreadId, rollback.messages)
+        agentEventsByThread.value[forkedThreadId] = rollback.agentEvents
       }
 
       await renameThreadById(forkedThreadId, forkedThreadTitle)
@@ -5339,8 +5364,9 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
       if (threadCwd) {
         await revertThreadFileChanges(threadId, turnId, threadCwd)
       }
-      const nextMessages = await rollbackThread(threadId, numTurns)
-      setPersistedMessagesForThread(threadId, nextMessages)
+      const rollback = await rollbackThread(threadId, numTurns)
+      setPersistedMessagesForThread(threadId, rollback.messages)
+      agentEventsByThread.value[threadId] = rollback.agentEvents
       setLiveAgentMessagesForThread(threadId, [])
       clearLiveReasoningForThread(threadId)
       if (liveCommandsByThreadId.value[threadId]) {
@@ -5777,6 +5803,7 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
     selectedThreadTerminalOpen,
     isSelectedThreadInterruptPending,
     selectedThreadServerRequests,
+    selectedSubagents,
     selectedLiveOverlay,
     codexQuota,
     selectedThreadId,
