@@ -1,3 +1,4 @@
+import { agentEventsForTurns, type AgentEvent } from './normalizers/subagents'
 import type { ZenModelMetadata } from '../types/zenModels'
 import {
   fetchRpcMethodCatalog,
@@ -723,6 +724,7 @@ export type ThreadTurnPage = {
   activeTurnId: string
   hasMoreOlder: boolean
   startTurnIndex: number
+  agentEvents: AgentEvent[]
   turnIndexByTurnId: ThreadTurnIndexById
 }
 
@@ -765,6 +767,7 @@ async function getThreadDetailV2(threadId: string): Promise<{
   inProgress: boolean
   activeTurnId: string
   hasMoreOlder: boolean
+  agentEvents: AgentEvent[]
   turnIndexByTurnId: ThreadTurnIndexById
 }> {
   const payload = await callRpc<ThreadReadResponse>('thread/read', {
@@ -777,6 +780,7 @@ async function getThreadDetailV2(threadId: string): Promise<{
     model: normalizeThreadModelFromPayload(payload),
     modelProvider: normalizeThreadModelProviderFromPayload(payload),
     messages: normalized,
+    agentEvents: agentEventsForTurns(payload.thread.turns),
     inProgress: readThreadInProgressFromResponse(payload),
     activeTurnId: readActiveTurnIdFromResponse(payload),
     hasMoreOlder: startTurnIndex > 0,
@@ -805,6 +809,7 @@ async function getOlderThreadMessagesV2(threadId: string, beforeTurnId: string, 
   const startTurnIndex = Math.max(0, Math.floor(typeof payload.startTurnIndex === 'number' ? payload.startTurnIndex : 0))
 
   return {
+    agentEvents: agentEventsForTurns(payload.result.thread.turns),
     messages: normalizeThreadMessagesV2(payload.result, startTurnIndex),
     inProgress: readThreadInProgressFromResponse(payload.result),
     activeTurnId: readActiveTurnIdFromResponse(payload.result),
@@ -860,6 +865,7 @@ export async function getThreadDetail(threadId: string): Promise<{
   inProgress: boolean
   activeTurnId: string
   hasMoreOlder: boolean
+  agentEvents: AgentEvent[]
   turnIndexByTurnId: ThreadTurnIndexById
 }> {
   try {
@@ -1502,6 +1508,7 @@ export type ResumedThread = {
   inProgress: boolean
   activeTurnId: string
   hasMoreOlder: boolean
+  agentEvents: AgentEvent[]
   turnIndexByTurnId: ThreadTurnIndexById
 }
 
@@ -1552,6 +1559,7 @@ export async function resumeThread(threadId: string): Promise<ResumedThread> {
       reasoningEffort: normalizeReasoningEffort((payload as { reasoningEffort?: unknown }).reasoningEffort) as UiReasoningEffort | '',
       modelProvider: normalizeThreadModelProviderFromPayload(payload),
       messages,
+      agentEvents: agentEventsForTurns(payload.thread.turns),
       inProgress: readThreadInProgressFromResponse(payload),
       activeTurnId: readActiveTurnIdFromResponse(payload),
       hasMoreOlder: startTurnIndex > 0,
@@ -1584,9 +1592,12 @@ export async function renameThread(threadId: string, threadName: string): Promis
   await callRpc('thread/name/set', { threadId, name: threadName })
 }
 
-export async function rollbackThread(threadId: string, numTurns: number): Promise<UiMessage[]> {
+export async function rollbackThread(threadId: string, numTurns: number): Promise<{ messages: UiMessage[]; agentEvents: AgentEvent[] }> {
   const payload = await callRpc<ThreadReadResponse>('thread/rollback', { threadId, numTurns })
-  return normalizeThreadMessagesV2(payload, readThreadTurnStartIndex(payload))
+  return {
+    messages: normalizeThreadMessagesV2(payload, readThreadTurnStartIndex(payload)),
+    agentEvents: agentEventsForTurns(payload.thread.turns),
+  }
 }
 
 export async function updateThreadFileChanges(
@@ -1692,6 +1703,7 @@ export type StartedThread = {
 }
 
 export type ForkedThread = {
+  agentEvents: AgentEvent[]
   threadId: string
   cwd: string
   model: string
@@ -1743,6 +1755,7 @@ export async function forkThread(
         threadId: forkedThreadId,
         cwd: normalizeThreadCwdFromPayload(payload),
         model: normalizeThreadModelFromPayload(payload),
+        agentEvents: agentEventsForTurns(payload.thread.turns),
         messages: normalizeThreadMessagesV2(payload, readThreadTurnStartIndex(payload)),
       }
     } catch (error) {

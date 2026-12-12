@@ -1355,3 +1355,35 @@ describe('live thread alerts', () => {
     ])
   })
 })
+
+describe('thread subagents', () => {
+  it('retains a completion during resume, deduplicates replay and isolates background events', async () => {
+    installTestWindow()
+    let notify: (notification: { method: string; params: unknown }) => void = () => {}
+    gatewayMocks.subscribeCodexNotifications.mockImplementation(handler => {
+      notify = handler
+      return vi.fn()
+    })
+    gatewayMocks.getPendingServerRequests.mockResolvedValue([])
+    const item = { type: 'subAgentActivity', id: 'end', kind: 'completed', agentThreadId: 'child', agentPath: '/root/test' }
+    const emit = (threadId: string) => notify({ method: 'item/completed', params: { threadId, turnId: 't', item } })
+    gatewayMocks.resumeThread.mockImplementationOnce(async () => {
+      emit('parent')
+      return {
+        messages: [], inProgress: true, activeTurnId: 't', turnIndexByTurnId: { t: 0 },
+        agentEvents: [{ key: 'start', turnId: 't', threadId: 'child', action: 'Started', status: 'Started' }],
+      }
+    })
+    const state = useDesktopState()
+    state.primeSelectedThread('parent')
+    state.startPolling()
+    await state.loadMessages('parent')
+    expect(state.selectedSubagents.value[0].status).toBe('Completed')
+    emit('parent')
+    emit('other')
+    expect(state.selectedSubagents.value[0].events).toHaveLength(2)
+    state.primeSelectedThread('empty')
+    expect(state.selectedSubagents.value).toEqual([])
+    state.stopPolling()
+  })
+})

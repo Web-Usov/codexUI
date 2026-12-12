@@ -1006,6 +1006,7 @@
               />
 
               <template v-else>
+                <SubagentPanel v-if="selectedSubagents.length" :key="selectedThreadId" :agents="selectedSubagents" />
                 <div class="content-thread">
                   <ThreadConversation ref="threadConversationRef" :messages="filteredMessages" :is-loading="isLoadingMessages"
                     :active-thread-id="composerThreadContextId" :cwd="composerCwd"
@@ -1226,6 +1227,7 @@ import { useRoute, useRouter } from 'vue-router'
 import DesktopLayout from './components/layout/DesktopLayout.vue'
 import SidebarThreadTree from './components/sidebar/SidebarThreadTree.vue'
 import ContentHeader from './components/content/ContentHeader.vue'
+import SubagentPanel from './components/content/SubagentPanel.vue'
 import ThreadComposer from './components/content/ThreadComposer.vue'
 import ThreadPendingRequestPanel from './components/content/ThreadPendingRequestPanel.vue'
 import QueuedMessages from './components/content/QueuedMessages.vue'
@@ -1477,6 +1479,7 @@ const {
   selectedThreadTokenUsage,
   selectedThreadTerminalOpen,
   selectedThreadServerRequests,
+  selectedSubagents,
   selectedLiveOverlay,
   codexQuota,
   selectedThreadId,
