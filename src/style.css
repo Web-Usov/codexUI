@@ -85,6 +85,20 @@
   @apply border-zinc-700;
 }
 
+:root.dark .sidebar-settings-notifications {
+  @apply border-zinc-700 bg-zinc-900/30;
+}
+
+:root.dark .sidebar-settings-notifications-help,
+:root.dark .sidebar-settings-sound {
+  @apply text-zinc-300;
+}
+
+:root.dark .sidebar-settings-sound input {
+  @apply accent-zinc-300;
+  color-scheme: dark;
+}
+
 :root.dark .sidebar-settings-account-section {
   @apply border-zinc-700 bg-zinc-800/70;
 }
