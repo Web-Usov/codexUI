@@ -5189,26 +5189,27 @@ function normalizeThreadQueueState(value: unknown): ThreadQueueState {
 
 let threadQueueMutationChain: Promise<unknown> = Promise.resolve()
 
-async function readThreadQueueState(): Promise<ThreadQueueState> {
-  const statePath = getCodexGlobalStatePath()
+async function readGlobalStateForQueue(): Promise<Record<string, unknown>> {
   try {
-    const raw = await readFile(statePath, 'utf8')
-    const payload = asRecord(JSON.parse(raw)) ?? {}
-    return normalizeThreadQueueState(payload[THREAD_QUEUE_STATE_KEY])
-  } catch {
-    return {}
+    const raw = await readFile(getCodexGlobalStatePath(), 'utf8')
+    const payload = asRecord(JSON.parse(raw))
+    if (!payload) throw new Error('Invalid Codex global state')
+    return payload
+  } catch (error) {
+    // Unreadable state must never be treated as an empty queue on a subsequent PUT.
+    if (getErrorCode(error) === 'ENOENT') return {}
+    throw error
   }
+}
+
+async function readThreadQueueState(): Promise<ThreadQueueState> {
+  const payload = await readGlobalStateForQueue()
+  return normalizeThreadQueueState(payload[THREAD_QUEUE_STATE_KEY])
 }
 
 async function writeThreadQueueStateUnlocked(nextState: ThreadQueueState): Promise<void> {
   const statePath = getCodexGlobalStatePath()
-  let payload: Record<string, unknown> = {}
-  try {
-    const raw = await readFile(statePath, 'utf8')
-    payload = asRecord(JSON.parse(raw)) ?? {}
-  } catch {
-    payload = {}
-  }
+  const payload = await readGlobalStateForQueue()
   const normalized = normalizeThreadQueueState(nextState)
   if (Object.keys(normalized).length > 0) {
     payload[THREAD_QUEUE_STATE_KEY] = normalized

@@ -2615,11 +2615,9 @@ export async function getThreadQueueState(): Promise<ThreadQueueState> {
   if (!response.ok) {
     throw new Error('Failed to load thread queue state')
   }
-  const envelope =
-    payload && typeof payload === 'object' && !Array.isArray(payload)
-      ? (payload as Record<string, unknown>)
-      : {}
-  return normalizeThreadQueueState(envelope.data)
+  const data = asRecord(asRecord(payload)?.data)
+  if (!data) throw new Error('Invalid thread queue state')
+  return normalizeThreadQueueState(data)
 }
 
 export async function setThreadQueueState(nextState: ThreadQueueState): Promise<void> {
