@@ -1,8 +1,8 @@
-import { makeThreadTitle } from '../utils/threadTitle'
-import { t } from './useUiLanguage'
 import type { ThreadAlert } from './useThreadNotifications'
 import type { ZenModelMetadata } from '../types/zenModels'
 import { computed, ref } from 'vue'
+import { makeThreadTitle } from '../utils/threadTitle'
+import { t } from './useUiLanguage'
 import {
 
   archiveThread,

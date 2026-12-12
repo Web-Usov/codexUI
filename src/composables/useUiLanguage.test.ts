@@ -17,6 +17,8 @@ it('preserves explicit English over a Russian default, including after reload', 
   expect(t('New chat')).toBe('Новый чат')
   expect(t('Notifications')).toBe('Уведомления')
   expect(t('Open terminal')).toBe('Открыть терминал')
+  expect(t('Open chat')).toBe('Открыть чат')
+  expect(t('Running')).toBe('В работе')
   expect(t('Unknown string')).toBe('Unknown string')
   setUiLanguage('en')
   vi.resetModules()

@@ -8,7 +8,8 @@
 2. Open the home screen, Skills Hub, an existing chat, an empty chat, and the composer controls. Check the load-earlier button in a long chat.
 3. Open the project import and export controls, and inspect the export dialog.
 4. Switch between light and dark themes. Check Notifications, terminal and message actions.
-5. With `VITE_DEFAULT_UI_LANGUAGE=ru` and no saved preference, check that Russian is selected. Select English and refresh. English must persist.
+5. If the subagent panel is available, check its statuses and the Russian “Открыть чат” action.
+6. With `VITE_DEFAULT_UI_LANGUAGE=ru` and no saved preference, check that Russian is selected. Select English and refresh. English must persist.
 
 #### Expected Results
 - New navigation, plugin, automation, composer, project, and dialog labels appear in Russian.
