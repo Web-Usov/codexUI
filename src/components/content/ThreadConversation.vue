@@ -350,33 +350,7 @@
                 >
                   <template v-for="(block, blockIndex) in getMessageBlocks(message)" :key="`block-${blockIndex}`">
                     <p v-if="block.kind === 'paragraph'" class="message-text">
-                      <template v-for="(segment, segmentIndex) in getInlineSegments(block.value)" :key="`seg-${blockIndex}-${segmentIndex}`">
-                        <span v-if="segment.kind === 'text'">{{ segment.value }}</span>
-                        <strong v-else-if="segment.kind === 'bold'" class="message-bold-text">{{ segment.value }}</strong>
-                        <em v-else-if="segment.kind === 'italic'" class="message-italic-text">{{ segment.value }}</em>
-                        <s v-else-if="segment.kind === 'strikethrough'" class="message-strikethrough-text">{{ segment.value }}</s>
-                        <a
-                          v-else-if="segment.kind === 'file'"
-                          class="message-file-link"
-                          :href="toBrowseUrl(segment.path)"
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          :title="segment.path"
-                        >
-                          {{ segment.displayPath }}
-                        </a>
-                        <a
-                          v-else-if="segment.kind === 'url'"
-                          class="message-file-link"
-                          :href="segment.href"
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          :title="segment.href"
-                        >
-                          {{ segment.value }}
-                        </a>
-                        <code v-else class="message-inline-code">{{ segment.value }}</code>
-                      </template>
+                      <span v-html="renderInlineSegmentsAsHtml(block.value)" />
                     </p>
                     <component
                       :is="headingTag(block.level)"
@@ -384,62 +358,10 @@
                       class="message-heading"
                       :class="headingClass(block.level)"
                     >
-                      <template v-for="(segment, segmentIndex) in getInlineSegments(block.value)" :key="`heading-seg-${blockIndex}-${segmentIndex}`">
-                        <span v-if="segment.kind === 'text'">{{ segment.value }}</span>
-                        <strong v-else-if="segment.kind === 'bold'" class="message-bold-text">{{ segment.value }}</strong>
-                        <em v-else-if="segment.kind === 'italic'" class="message-italic-text">{{ segment.value }}</em>
-                        <s v-else-if="segment.kind === 'strikethrough'" class="message-strikethrough-text">{{ segment.value }}</s>
-                        <a
-                          v-else-if="segment.kind === 'file'"
-                          class="message-file-link"
-                          :href="toBrowseUrl(segment.path)"
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          :title="segment.path"
-                        >
-                          {{ segment.displayPath }}
-                        </a>
-                        <a
-                          v-else-if="segment.kind === 'url'"
-                          class="message-file-link"
-                          :href="segment.href"
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          :title="segment.href"
-                        >
-                          {{ segment.value }}
-                        </a>
-                        <code v-else class="message-inline-code">{{ segment.value }}</code>
-                      </template>
+                      <span v-html="renderInlineSegmentsAsHtml(block.value)" />
                     </component>
                     <blockquote v-else-if="block.kind === 'blockquote'" class="message-blockquote">
-                      <template v-for="(segment, segmentIndex) in getInlineSegments(block.value)" :key="`quote-seg-${blockIndex}-${segmentIndex}`">
-                        <span v-if="segment.kind === 'text'">{{ segment.value }}</span>
-                        <strong v-else-if="segment.kind === 'bold'" class="message-bold-text">{{ segment.value }}</strong>
-                        <em v-else-if="segment.kind === 'italic'" class="message-italic-text">{{ segment.value }}</em>
-                        <s v-else-if="segment.kind === 'strikethrough'" class="message-strikethrough-text">{{ segment.value }}</s>
-                        <a
-                          v-else-if="segment.kind === 'file'"
-                          class="message-file-link"
-                          :href="toBrowseUrl(segment.path)"
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          :title="segment.path"
-                        >
-                          {{ segment.displayPath }}
-                        </a>
-                        <a
-                          v-else-if="segment.kind === 'url'"
-                          class="message-file-link"
-                          :href="segment.href"
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          :title="segment.href"
-                        >
-                          {{ segment.value }}
-                        </a>
-                        <code v-else class="message-inline-code">{{ segment.value }}</code>
-                      </template>
+                      <span v-html="renderInlineSegmentsAsHtml(block.value)" />
                     </blockquote>
                     <ul v-else-if="block.kind === 'unorderedList'" class="message-list message-list-unordered">
                       <li v-for="(item, itemIndex) in block.items" :key="`ul-${blockIndex}-${itemIndex}`" class="message-list-item">
@@ -450,33 +372,7 @@
                       <li v-for="(item, itemIndex) in block.items" :key="`task-${blockIndex}-${itemIndex}`" class="message-task-item">
                         <span class="message-task-checkbox" :data-checked="item.checked">{{ item.checked ? '☑' : '☐' }}</span>
                         <div class="message-list-item-text">
-                          <template v-for="(segment, segmentIndex) in getInlineSegments(item.text)" :key="`task-seg-${blockIndex}-${itemIndex}-${segmentIndex}`">
-                            <span v-if="segment.kind === 'text'">{{ segment.value }}</span>
-                            <strong v-else-if="segment.kind === 'bold'" class="message-bold-text">{{ segment.value }}</strong>
-                            <em v-else-if="segment.kind === 'italic'" class="message-italic-text">{{ segment.value }}</em>
-                            <s v-else-if="segment.kind === 'strikethrough'" class="message-strikethrough-text">{{ segment.value }}</s>
-                            <a
-                              v-else-if="segment.kind === 'file'"
-                              class="message-file-link"
-                              :href="toBrowseUrl(segment.path)"
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              :title="segment.path"
-                            >
-                              {{ segment.displayPath }}
-                            </a>
-                            <a
-                              v-else-if="segment.kind === 'url'"
-                              class="message-file-link"
-                              :href="segment.href"
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              :title="segment.href"
-                            >
-                              {{ segment.value }}
-                            </a>
-                            <code v-else class="message-inline-code">{{ segment.value }}</code>
-                          </template>
+                          <span v-html="renderInlineSegmentsAsHtml(item.text)" />
                         </div>
                       </li>
                     </ul>
@@ -499,33 +395,7 @@
                               class="message-table-head-cell"
                               :style="{ textAlign: block.alignments[cellIndex] ?? 'left' }"
                             >
-                              <template v-for="(segment, segmentIndex) in getInlineSegments(cell)" :key="`th-seg-${blockIndex}-${cellIndex}-${segmentIndex}`">
-                                <span v-if="segment.kind === 'text'">{{ segment.value }}</span>
-                                <strong v-else-if="segment.kind === 'bold'" class="message-bold-text">{{ segment.value }}</strong>
-                                <em v-else-if="segment.kind === 'italic'" class="message-italic-text">{{ segment.value }}</em>
-                                <s v-else-if="segment.kind === 'strikethrough'" class="message-strikethrough-text">{{ segment.value }}</s>
-                                <a
-                                  v-else-if="segment.kind === 'file'"
-                                  class="message-file-link"
-                                  :href="toBrowseUrl(segment.path)"
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  :title="segment.path"
-                                >
-                                  {{ segment.displayPath }}
-                                </a>
-                                <a
-                                  v-else-if="segment.kind === 'url'"
-                                  class="message-file-link"
-                                  :href="segment.href"
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  :title="segment.href"
-                                >
-                                  {{ segment.value }}
-                                </a>
-                                <code v-else class="message-inline-code">{{ segment.value }}</code>
-                              </template>
+                              <span v-html="renderInlineSegmentsAsHtml(cell)" />
                             </th>
                           </tr>
                         </thead>
@@ -537,33 +407,7 @@
                               class="message-table-cell"
                               :style="{ textAlign: block.alignments[cellIndex] ?? 'left' }"
                             >
-                              <template v-for="(segment, segmentIndex) in getInlineSegments(cell)" :key="`td-seg-${blockIndex}-${rowIndex}-${cellIndex}-${segmentIndex}`">
-                                <span v-if="segment.kind === 'text'">{{ segment.value }}</span>
-                                <strong v-else-if="segment.kind === 'bold'" class="message-bold-text">{{ segment.value }}</strong>
-                                <em v-else-if="segment.kind === 'italic'" class="message-italic-text">{{ segment.value }}</em>
-                                <s v-else-if="segment.kind === 'strikethrough'" class="message-strikethrough-text">{{ segment.value }}</s>
-                                <a
-                                  v-else-if="segment.kind === 'file'"
-                                  class="message-file-link"
-                                  :href="toBrowseUrl(segment.path)"
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  :title="segment.path"
-                                >
-                                  {{ segment.displayPath }}
-                                </a>
-                                <a
-                                  v-else-if="segment.kind === 'url'"
-                                  class="message-file-link"
-                                  :href="segment.href"
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  :title="segment.href"
-                                >
-                                  {{ segment.value }}
-                                </a>
-                                <code v-else class="message-inline-code">{{ segment.value }}</code>
-                              </template>
+                              <span v-html="renderInlineSegmentsAsHtml(cell)" />
                             </td>
                           </tr>
                         </tbody>
@@ -922,6 +766,7 @@ import type { UiFileChange, UiLiveOverlay, UiMessage, UiPlanStep, UiServerReques
 import { updateThreadFileChanges } from '../../api/codexGateway'
 import { useFeedbackDiagnostics } from '../../composables/useFeedbackDiagnostics'
 import { t } from '../../composables/useUiLanguage'
+import { applyInlineMarkdownMarkers, type InlineSegment, type InlineToken } from '../../utils/inlineEmphasis'
 import { useMobile } from '../../composables/useMobile'
 import { copyTextToClipboard, copyTextWithSelectionFallback } from '../../utils/clipboard'
 
@@ -1354,14 +1199,6 @@ const CODE_LANGUAGE_ALIASES: Record<string, string> = {
   'c#': 'csharp',
   ps1: 'powershell',
 }
-type InlineSegment =
-  | { kind: 'text'; value: string }
-  | { kind: 'bold'; value: string }
-  | { kind: 'italic'; value: string }
-  | { kind: 'strikethrough'; value: string }
-  | { kind: 'code'; value: string }
-  | { kind: 'url'; value: string; href: string }
-  | { kind: 'file'; value: string; path: string; displayPath: string; downloadName: string }
 type TaskListItem = {
   text: string
   checked: boolean
@@ -1647,57 +1484,6 @@ function trimLinkWrappers(value: string): { core: string; leading: string; trail
   }
 
   return { core, leading, trailing }
-}
-
-function countAsterisksBefore(value: string, endIndex: number, minIndex: number): number {
-  let count = 0
-  let index = endIndex - 1
-  while (index >= minIndex && value[index] === '*') {
-    count += 1
-    index -= 1
-  }
-  return count
-}
-
-function countAsterisksAfter(value: string, startIndex: number): number {
-  let count = 0
-  let index = startIndex
-  while (index < value.length && value[index] === '*') {
-    count += 1
-    index += 1
-  }
-  return count
-}
-
-function readAsteriskLinkWrapper(
-  source: string,
-  matchStart: number,
-  matchEnd: number,
-  cursor: number,
-  matchedToken: string,
-): { segmentStart: number; segmentEnd: number; tokenEndTrim: number } | null {
-  const leadingCount = countAsterisksBefore(source, matchStart, cursor)
-  if (leadingCount < 2) return null
-
-  const trailingOutsideCount = countAsterisksAfter(source, matchEnd)
-  if (trailingOutsideCount >= leadingCount) {
-    return {
-      segmentStart: matchStart - leadingCount,
-      segmentEnd: matchEnd + leadingCount,
-      tokenEndTrim: 0,
-    }
-  }
-
-  const trailingInsideCount = countAsterisksBefore(matchedToken, matchedToken.length, 0)
-  if (trailingInsideCount >= leadingCount) {
-    return {
-      segmentStart: matchStart - leadingCount,
-      segmentEnd: matchEnd,
-      tokenEndTrim: leadingCount,
-    }
-  }
-
-  return null
 }
 
 function parseMarkdownLinkToken(value: string): { label: string; target: string } | null {
@@ -2403,11 +2189,8 @@ function editMessage(messageId: string): void {
   emit('rollback', { turnId })
 }
 
-function splitPlainTextByLinks(
-  text: string,
-  options: { applyMarkdownMarkers?: boolean } = {},
-): InlineSegment[] {
-  const segments: InlineSegment[] = []
+function splitPlainTextByLinks(text: string): InlineToken[] {
+  const segments: InlineToken[] = []
   const pattern = /codex:\/\/threads\/[A-Za-z0-9-]+|https?:\/\/[^\s<>"'`，。；：！？、()[\]{}「」『』《》]+|file:\/\/[^\n<>"'`，。；：！？、[\]{}「」『』《》]+|["'](?:[A-Za-z]:[\\/]|~\/|\.{1,2}\/|\/)[^\n"']+["']|`(?:[A-Za-z]:[\\/]|~\/|\.{1,2}\/|\/)[^`\n]+`/gu
   let cursor = 0
 
@@ -2416,23 +2199,20 @@ function splitPlainTextByLinks(
     const start = match.index
     const end = start + match[0].length
     let token = match[0]
-    let trailingPunctuation = ''
-    while (/[.,;:!?，。；：！？、]$/u.test(token)) {
-      trailingPunctuation = token.slice(-1) + trailingPunctuation
-      token = token.slice(0, -1)
+    // Punctuation can come before or after a closing emphasis marker.
+    let last = token.length
+    while (last > 0) {
+      if (/[.,;:!?，。；：！？、*]/u.test(token[last - 1])) last--
+      else if (last >= 2 && token.startsWith('~~', last - 2)) last -= 2
+      else break
+    }
+    const trailingPunctuation = token.slice(last)
+    token = token.slice(0, last)
+
+    if (start > cursor) {
+      segments.push({ kind: 'text', value: text.slice(cursor, start) })
     }
 
-    const asteriskWrapper = readAsteriskLinkWrapper(text, start, end, cursor, token)
-    const segmentStart = asteriskWrapper?.segmentStart ?? start
-    const segmentEnd = asteriskWrapper?.segmentEnd ?? end
-
-    if (segmentStart > cursor) {
-      segments.push({ kind: 'text', value: text.slice(cursor, segmentStart) })
-    }
-
-    if (asteriskWrapper?.tokenEndTrim) {
-      token = token.slice(0, -asteriskWrapper.tokenEndTrim)
-    }
     const wrapped = trimLinkWrappers(token)
     token = wrapped.core
     const leading = wrapped.leading
@@ -2446,11 +2226,6 @@ function splitPlainTextByLinks(
 
     if (localThreadUrl) {
       segments.push({ kind: 'url', value: localThreadUrl, href: localThreadUrl })
-      if (trailing) {
-        segments.push({ kind: 'text', value: trailing })
-      }
-    } else if (token.startsWith('**') && token.endsWith('**') && token.length > 4) {
-      segments.push({ kind: 'bold', value: token.slice(2, -2) })
       if (trailing) {
         segments.push({ kind: 'text', value: trailing })
       }
@@ -2477,116 +2252,18 @@ function splitPlainTextByLinks(
       }
     }
 
-    cursor = segmentEnd
+    cursor = end
   }
 
   if (cursor < text.length) {
     segments.push({ kind: 'text', value: text.slice(cursor) })
   }
 
-  return options.applyMarkdownMarkers === false ? segments : applyInlineMarkdownMarkers(segments)
+  return segments
 }
 
-function applyDelimitedMarkersAcrossTextSegments(
-  segments: InlineSegment[],
-  options: {
-    marker: string
-    kind: Extract<InlineSegment['kind'], 'bold' | 'italic' | 'strikethrough'>
-    isValidContent?: (value: string) => boolean
-  },
-): InlineSegment[] {
-  const output: InlineSegment[] = []
-  let isOpen = false
-  let buffer = ''
-
-  const pushText = (value: string): void => {
-    if (!value) return
-    output.push({ kind: 'text', value })
-  }
-
-  for (const segment of segments) {
-    if (segment.kind !== 'text') {
-      if (isOpen) {
-        pushText(`${options.marker}${buffer}`)
-        isOpen = false
-        buffer = ''
-      }
-      output.push(segment)
-      continue
-    }
-
-    let remaining = segment.value
-    while (remaining.length > 0) {
-      const markerIndex = remaining.indexOf(options.marker)
-      if (markerIndex < 0) {
-        if (isOpen) buffer += remaining
-        else pushText(remaining)
-        break
-      }
-
-      const before = remaining.slice(0, markerIndex)
-      if (isOpen) buffer += before
-      else pushText(before)
-
-      remaining = remaining.slice(markerIndex + options.marker.length)
-      if (isOpen) {
-        const content = buffer
-        if (
-          content.length > 0 &&
-          (options.isValidContent ? options.isValidContent(content) : true)
-        ) {
-          output.push({ kind: options.kind, value: content })
-        } else {
-          pushText(`${options.marker}${content}${options.marker}`)
-        }
-        buffer = ''
-        isOpen = false
-      } else {
-        isOpen = true
-      }
-    }
-  }
-
-  if (isOpen) {
-    pushText(`${options.marker}${buffer}`)
-  }
-
-  return output
-}
-
-function applyInlineMarkdownMarkers(segments: InlineSegment[]): InlineSegment[] {
-  const nonWhitespaceWrapped = (value: string): boolean => (
-    value.trim().length > 0 &&
-    !/^\s/u.test(value) &&
-    !/\s$/u.test(value)
-  )
-
-  let next = applyDelimitedMarkersAcrossTextSegments(segments, {
-    marker: '**',
-    kind: 'bold',
-    isValidContent: nonWhitespaceWrapped,
-  })
-
-  next = applyDelimitedMarkersAcrossTextSegments(next, {
-    marker: '~~',
-    kind: 'strikethrough',
-    isValidContent: nonWhitespaceWrapped,
-  })
-
-  next = applyDelimitedMarkersAcrossTextSegments(next, {
-    marker: '*',
-    kind: 'italic',
-    isValidContent: nonWhitespaceWrapped,
-  })
-
-  return next
-}
-
-function splitTextByFileUrls(
-  text: string,
-  options: { applyMarkdownMarkers?: boolean } = {},
-): InlineSegment[] {
-  const segments: InlineSegment[] = []
+function splitTextByFileUrls(text: string): InlineToken[] {
+  const segments: InlineToken[] = []
   let cursor = 0
   let scanFrom = 0
 
@@ -2639,19 +2316,15 @@ function splitTextByFileUrls(
     const match = findNextMarkdownLink(text, scanFrom)
     if (!match) break
     const { start, end, token } = match
-    const asteriskWrapper = readAsteriskLinkWrapper(text, start, end, cursor, token)
-    const segmentStart = asteriskWrapper?.segmentStart ?? start
-    const segmentEnd = asteriskWrapper?.segmentEnd ?? end
-
-    if (segmentStart > cursor) {
-      segments.push(...splitPlainTextByLinks(text.slice(cursor, segmentStart), options))
+    if (start > cursor) {
+      segments.push(...splitPlainTextByLinks(text.slice(cursor, start)))
     }
 
     const markdownToken = parseMarkdownLinkToken(token)
     if (!markdownToken) {
-      segments.push(...splitPlainTextByLinks(text.slice(segmentStart, segmentEnd), options))
-      cursor = segmentEnd
-      scanFrom = segmentEnd
+      segments.push(...splitPlainTextByLinks(text.slice(start, end)))
+      cursor = end
+      scanFrom = end
       continue
     }
     const label = markdownToken.label
@@ -2677,31 +2350,25 @@ function splitTextByFileUrls(
       }
     }
 
-    cursor = segmentEnd
-    scanFrom = segmentEnd
+    cursor = end
+    scanFrom = end
   }
 
   if (cursor < text.length) {
-    segments.push(...splitPlainTextByLinks(text.slice(cursor), options))
+    segments.push(...splitPlainTextByLinks(text.slice(cursor)))
   }
 
   return segments
 }
 
 function parseInlineSegmentsUncached(text: string): InlineSegment[] {
-  const hasInlineCodeMarker = text.includes('`')
-  const linkFirstSegments = splitTextByFileUrls(text, {
-    applyMarkdownMarkers: !hasInlineCodeMarker,
-  })
-  if (!hasInlineCodeMarker) return linkFirstSegments
-  if (!linkFirstSegments.some((segment) => segment.kind === 'text' && segment.value.includes('`'))) {
-    return applyInlineMarkdownMarkers(linkFirstSegments)
-  }
+  const linkFirstSegments = splitTextByFileUrls(text)
+  if (!text.includes('`')) return applyInlineMarkdownMarkers(linkFirstSegments)
 
-  const parseCodeAwareTextSegments = (value: string): InlineSegment[] => {
+  const parseCodeAwareTextSegments = (value: string): InlineToken[] => {
     if (!value.includes('`')) return splitPlainTextByLinks(value)
 
-    const segments: InlineSegment[] = []
+    const segments: InlineToken[] = []
     let cursor = 0
     let textStart = 0
 
@@ -2822,11 +2489,11 @@ function parseInlineSegmentsUncached(text: string): InlineSegment[] {
     return segments
   }
 
-  return linkFirstSegments.flatMap((segment) => (
+  return applyInlineMarkdownMarkers(linkFirstSegments.flatMap((segment) => (
     segment.kind === 'text'
       ? parseCodeAwareTextSegments(segment.value)
       : [segment]
-  ))
+  )))
 }
 
 function getInlineSegments(text: string): InlineSegment[] {
@@ -3643,19 +3310,26 @@ function renderCachedHighlightedCodeAsHtml(language: string, value: string): str
 }
 
 function renderInlineSegmentsAsHtml(text: string): string {
-  return getInlineSegments(text)
+  return renderInlineHtml(getInlineSegments(text))
+}
+
+function renderInlineHtml(segments: InlineSegment[]): string {
+  return segments
     .map((segment) => {
       if (segment.kind === 'text') {
         return escapeHtml(segment.value)
       }
+      if (segment.kind === 'boldItalic') {
+        return `<strong class="message-bold-text"><em>${renderInlineHtml(segment.children)}</em></strong>`
+      }
       if (segment.kind === 'bold') {
-        return `<strong class="message-bold-text">${escapeHtml(segment.value)}</strong>`
+        return `<strong class="message-bold-text">${renderInlineHtml(segment.children)}</strong>`
       }
       if (segment.kind === 'italic') {
-        return `<em class="message-italic-text">${escapeHtml(segment.value)}</em>`
+        return `<em class="message-italic-text">${renderInlineHtml(segment.children)}</em>`
       }
       if (segment.kind === 'strikethrough') {
-        return `<s class="message-strikethrough-text">${escapeHtml(segment.value)}</s>`
+        return `<s class="message-strikethrough-text">${renderInlineHtml(segment.children)}</s>`
       }
       if (segment.kind === 'file') {
         return `<a class="message-file-link" href="${escapeHtml(toBrowseUrl(segment.path))}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(segment.path)}">${escapeHtml(segment.displayPath)}</a>`
@@ -5050,15 +4724,15 @@ onBeforeUnmount(() => {
   @apply border-b-0;
 }
 
-.message-bold-text {
+.message-text-flow :deep(.message-bold-text) {
   @apply font-semibold text-slate-900;
 }
 
-.message-italic-text {
+.message-text-flow :deep(.message-italic-text) {
   @apply italic;
 }
 
-.message-strikethrough-text {
+.message-text-flow :deep(.message-strikethrough-text) {
   @apply line-through text-slate-500;
 }
 
@@ -5066,7 +4740,7 @@ onBeforeUnmount(() => {
   @apply w-auto h-auto max-w-[min(560px,85vw)] max-h-[min(460px,62vh)] object-contain bg-white;
 }
 
-.message-inline-code {
+.message-text-flow :deep(.message-inline-code) {
   @apply bg-transparent p-0 font-sans text-[1em] font-semibold text-inherit;
   line-height: inherit;
 }
@@ -5087,6 +4761,7 @@ onBeforeUnmount(() => {
   @apply block bg-transparent p-0 text-inherit;
 }
 
+.message-text-flow :deep(.message-file-link),
 .message-file-link {
   @apply text-sm leading-relaxed text-[#0969da] no-underline hover:text-[#1f6feb] hover:underline underline-offset-2;
 }
