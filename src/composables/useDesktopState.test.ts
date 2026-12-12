@@ -1487,3 +1487,55 @@ describe('thread subagents', () => {
     state.stopPolling()
   })
 })
+
+describe('composer delivery acknowledgement', () => {
+  it.each([false, true])('reports a rejected send without replaying it (running=%s)', async (inProgress) => {
+    installTestWindow()
+    const detail = {
+      model: 'gpt-6.1-sol', modelProvider: 'openai', messages: [], inProgress,
+      activeTurnId: inProgress ? 'turn-1' : '', turnIndexByTurnId: {}, hasMoreOlder: false,
+    }
+    gatewayMocks.getThreadDetail.mockResolvedValue(detail)
+    gatewayMocks.resumeThread.mockResolvedValue(detail)
+    gatewayMocks.startThreadTurn.mockRejectedValueOnce(new Error('send rejected'))
+    const state = useDesktopState()
+    state.primeSelectedThread('existing')
+    await state.loadMessages('existing')
+    expect(await state.sendMessageToSelectedThread('test')).toBe(false)
+    expect(gatewayMocks.startThreadTurn).toHaveBeenCalledTimes(1)
+    expect(state.error.value).toBe('send rejected')
+  })
+
+  it('does not send a failed tool reply as a second standalone request', async () => {
+    installTestWindow()
+    gatewayMocks.getPendingServerRequests.mockResolvedValueOnce([{
+      id: 1, method: 'item/tool/requestUserInput',
+      params: { threadId: 'existing', questions: [{ id: 'confirm' }] },
+    }])
+    gatewayMocks.replyToServerRequest.mockRejectedValueOnce(new Error('reply failed'))
+    const state = useDesktopState()
+    state.primeSelectedThread('existing')
+    state.startPolling()
+    await Promise.resolve()
+    expect(await state.sendMessageToSelectedThread('answer')).toBe(false)
+    expect(gatewayMocks.replyToServerRequest).toHaveBeenCalledTimes(1)
+    expect(gatewayMocks.startThreadTurn).not.toHaveBeenCalled()
+  })
+
+  it('returns the created thread immediately and removes the optimistic row after a failed turn', async () => {
+    installTestWindow()
+    gatewayMocks.startThread.mockResolvedValueOnce({ threadId: 'new', model: 'gpt-6.1-sol' })
+    gatewayMocks.persistThreadTitle.mockResolvedValue(undefined)
+    let reject!: (error: Error) => void
+    gatewayMocks.startThreadTurn.mockReturnValueOnce(new Promise((_, fail) => { reject = fail }))
+    const state = useDesktopState()
+    const started = await state.sendMessageToNewThread('new message', '/tmp/project')
+    expect(started?.threadId).toBe('new')
+    expect(state.messages.value.some(message => message.text === 'new message')).toBe(true)
+    reject(new Error('send failed'))
+    expect(await started?.accepted).toBe(false)
+    expect(state.messages.value.some(message => message.text === 'new message')).toBe(false)
+    expect(state.error.value).toBe('send failed')
+    expect(gatewayMocks.startThreadTurn).toHaveBeenCalledTimes(1)
+  })
+})

@@ -5,6 +5,11 @@ export type UiLanguage = 'en' | 'zh-CN' | 'ru'
 const UI_LANGUAGE_STORAGE_KEY = 'codex-web-local.ui-language.v1'
 
 const zhCN: Record<string, string> = {
+  'Attachments': '附件',
+  'Clear the input before restoring.': '请先清空输入框。',
+  'Discard copy': '删除副本',
+  'Restore draft': '恢复草稿',
+  'Delivery unconfirmed': '发送未确认',
   'English': 'English',
   'Simplified Chinese': '简体中文',
   'Search threads': '搜索线程',
@@ -446,6 +451,11 @@ const zhCN: Record<string, string> = {
 }
 
 const ru: Record<string, string> = {
+  'Attachments': 'Вложения',
+  'Clear the input before restoring.': 'Чтобы восстановить сообщение, освободите поле ввода.',
+  'Discard copy': 'Удалить копию',
+  'Restore draft': 'Восстановить',
+  'Delivery unconfirmed': 'Доставка не подтверждена',
   'English': 'English',
   'Simplified Chinese': '简体中文',
   'Russian': 'Русский',

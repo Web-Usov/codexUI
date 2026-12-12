@@ -4936,17 +4936,17 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
     imageUrls: string[] = [],
     skills: Array<{ name: string; path: string }> = [],
     fileAttachments: FileAttachment[] = [],
-  ): Promise<boolean> {
-    if (!threadId || !text.trim()) return false
-    if (imageUrls.length > 0 || skills.length > 0 || fileAttachments.length > 0) return false
+  ): Promise<boolean | undefined> {
+    if (!threadId || !text.trim()) return undefined
+    if (imageUrls.length > 0 || skills.length > 0 || fileAttachments.length > 0) return undefined
 
     const requests = pendingServerRequestsByThreadId.value[threadId] ?? []
     const userInputRequests = requests.filter((request) => request.method === 'item/tool/requestUserInput')
-    if (userInputRequests.length !== 1) return false
+    if (userInputRequests.length !== 1) return undefined
 
     const [request] = userInputRequests
     const questionIds = readToolRequestUserInputQuestionIds(request)
-    if (questionIds.length !== 1) return false
+    if (questionIds.length !== 1) return undefined
 
     return respondToPendingServerRequest({
       id: request.id,
@@ -4968,16 +4968,15 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
     fileAttachments: FileAttachment[] = [],
     queueInsertIndex?: number,
     collaborationModeOverride?: CollaborationModeKind,
-  ): Promise<void> {
-    if (isUpdatingSpeedMode.value) return
+  ): Promise<boolean> {
+    if (isUpdatingSpeedMode.value) return false
 
     const threadId = selectedThreadId.value
     const nextText = text.trim()
-    if (!threadId || (!nextText && imageUrls.length === 0 && fileAttachments.length === 0)) return
+    if (!threadId || (!nextText && imageUrls.length === 0 && fileAttachments.length === 0)) return false
 
-    if (await maybeReplyToPendingUserInputRequest(threadId, nextText, imageUrls, skills, fileAttachments)) {
-      return
-    }
+    const reply = await maybeReplyToPendingUserInputRequest(threadId, nextText, imageUrls, skills, fileAttachments)
+    if (reply !== undefined) return reply
 
     const isInProgress = inProgressById.value[threadId] === true
 
@@ -5007,24 +5006,20 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
         [threadId]: nextQueue,
       }
       persistQueueState()
-      return
+      return true
     }
 
     if (isInProgress) {
       shouldAutoScrollOnNextAgentEvent = true
-      void startTurnForThread(
-        threadId,
-        nextText,
-        imageUrls,
-        skills,
-        fileAttachments,
-        collaborationModeOverride,
-      ).catch((unknownError) => {
+      try {
+        await startTurnForThread(threadId, nextText, imageUrls, skills, fileAttachments, collaborationModeOverride)
+        return true
+      } catch (unknownError) {
         const errorMessage = unknownError instanceof Error ? unknownError.message : 'Unknown application error'
         setTurnErrorForThread(threadId, errorMessage)
         error.value = errorMessage
-      })
-      return
+        return false
+      }
     }
 
     error.value = ''
@@ -5057,6 +5052,7 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
         fileAttachments,
         collaborationModeOverride,
       )
+      return true
     } catch (unknownError) {
       shouldAutoScrollOnNextAgentEvent = false
       setThreadInProgress(threadId, false)
@@ -5064,7 +5060,7 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
       const errorMessage = unknownError instanceof Error ? unknownError.message : 'Unknown application error'
       setTurnErrorForThread(threadId, errorMessage)
       error.value = errorMessage
-      throw unknownError
+      return false
     }
   }
 
@@ -5074,15 +5070,15 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
     imageUrls: string[] = [],
     skills: Array<{ name: string; path: string }> = [],
     fileAttachments: FileAttachment[] = [],
-  ): Promise<string> {
-    if (isUpdatingSpeedMode.value) return ''
+  ): Promise<{ threadId: string; accepted: Promise<boolean> } | null> {
+    if (isUpdatingSpeedMode.value) return null
 
     const nextText = text.trim()
     const targetCwd = cwd.trim()
     const selectedModel = readModelIdForThread(NEW_THREAD_COLLABORATION_MODE_CONTEXT).trim()
     const selectedMode = selectedCollaborationMode.value
     const selectedEffort = reasoningEffortForThread('', selectedModel)
-    if (!nextText && imageUrls.length === 0 && fileAttachments.length === 0) return ''
+    if (!nextText && imageUrls.length === 0 && fileAttachments.length === 0) return null
 
     isSendingMessage.value = true
     error.value = ''
@@ -5109,7 +5105,10 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
           throw unknownError
         }
       }
-      if (!threadId) return ''
+      if (!threadId) {
+        isSendingMessage.value = false
+        return null
+      }
 
       const title = makeThreadTitle(nextText) || makeThreadTitle(fileAttachments[0]?.label ?? '') || t('Image')
       if (!threadTitleById.value[threadId]) {
@@ -5139,19 +5138,23 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
       )
       setTurnErrorForThread(threadId, null)
       setThreadInProgress(threadId, true)
-      void startTurnForThread(threadId, nextText, imageUrls, skills, fileAttachments, selectedMode)
+      const accepted = startTurnForThread(threadId, nextText, imageUrls, skills, fileAttachments, selectedMode)
+        .then(() => true)
         .catch((unknownError) => {
+          const messages = persistedMessagesByThreadId.value[threadId] ?? []
+          setPersistedMessagesForThread(threadId, messages.filter(message => !isOptimisticUserMessage(message)))
           shouldAutoScrollOnNextAgentEvent = false
           setThreadInProgress(threadId, false)
           setTurnActivityForThread(threadId, null)
           const errorMessage = unknownError instanceof Error ? unknownError.message : 'Unknown application error'
           setTurnErrorForThread(threadId, errorMessage)
           error.value = errorMessage
+          return false
         })
         .finally(() => {
           isSendingMessage.value = false
         })
-      return threadId
+      return { threadId, accepted }
     } catch (unknownError) {
       shouldAutoScrollOnNextAgentEvent = false
       if (threadId) {
