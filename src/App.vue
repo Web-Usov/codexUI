@@ -1027,7 +1027,11 @@
                     :is-loading-persisted-above="isLoadingOlderMessages"
                     :load-earlier-messages="loadOlderMessages"
                     @fork-thread="onForkThreadFromMessage"
-                    @rollback="onRollback"
+                    :versions="messageVersions"
+                    :edit-busy="isCreatingVersion" :thread-busy="isSelectedThreadInProgress"
+                    :edit-error="editError"
+                    @begin-edit="editError = ''" @edit="onEditMessage"
+                    @open-version="onSelectThread"
                     @implement-plan="onImplementPlan"
                     @respond-server-request="onRespondServerRequest" />
                 </div>
@@ -1037,6 +1041,9 @@
                     <span>{{ t(codexCliMissingError) }}</span>
                     <a class="visible-error-feedback" :href="feedbackMailto" @click="prepareFeedbackLink($event, codexCliMissingError)">{{ t('Send feedback') }}</a>
                   </div>
+                  <p v-if="queueError" role="alert" class="mx-auto max-w-full px-3 py-1 text-xs">
+                    {{ t(queueError) }}
+                  </p>
                   <QueuedMessages
                     :messages="selectedThreadQueuedMessages"
                     @edit="onEditQueuedMessage"
@@ -1298,8 +1305,10 @@ import {
   switchAccount,
   setThreadGoal,
 } from './api/codexGateway'
-import type { ReasoningEffort, SpeedMode, UiAccountEntry, UiRateLimitWindow, UiServerRequest, UiServerRequestReply, UiThreadAutomation, UiThreadTokenUsage } from './types/codex'
-import type { ComposerDraftPayload, ThreadComposerExposed } from './components/content/ThreadComposer.vue'
+import type { ReasoningEffort, SpeedMode, UiMessage, UiAccountEntry, UiRateLimitWindow, UiServerRequest, UiServerRequestReply, UiThreadAutomation, UiThreadTokenUsage } from './types/codex'
+import { linkMessageVersion, loadMessageVersions } from './utils/messageVersions'
+import { composerRecovery, type SubmissionReceipt } from './components/content/composerRecovery'
+import type { ComposerDraftPayload, SubmitPayload, ThreadComposerExposed } from './components/content/ThreadComposer.vue'
 import type { GitCommitFileChange, GitCommitOption, LocalDirectoryEntry, TelegramStatus, ThreadGoal, ThreadGoalStatus, ThreadTerminalQuickCommand, WorktreeBranchOption } from './api/codexGateway'
 import { getFreeModeStatus, setFreeMode, setFreeModeCustomKey, setCustomProvider } from './api/codexGateway'
 import { getPathLeafName, getPathParent, isProjectlessChatPath, normalizePathForUi } from './pathUtils.js'
@@ -1516,6 +1525,7 @@ const {
   isSelectedThreadInterruptPending,
   isUpdatingSpeedMode,
   error: desktopError,
+  queueError,
   refreshAll,
   refreshSkills,
   selectThread,
@@ -1532,6 +1542,7 @@ const {
   interruptSelectedThreadTurn,
   selectedThreadQueuedMessages,
   removeQueuedMessage,
+  takeQueuedMessage,
   reorderQueuedMessage,
   steerQueuedMessage,
   setSelectedCollaborationMode,
@@ -1548,7 +1559,6 @@ const {
   startPolling,
   stopPolling,
   primeSelectedThread,
-  rollbackSelectedThread,
 } = useDesktopState(notify)
 
 const route = useRoute()
@@ -3544,7 +3554,7 @@ async function syncAfterMobileResume(): Promise<void> {
   }
 }
 
-function onSubmitThreadMessage(payload: { text: string; imageUrls: string[]; fileAttachments: Array<{ label: string; path: string; fsPath: string }>; skills: Array<{ name: string; path: string }>; mode: 'steer' | 'queue' }): void {
+async function onSubmitThreadMessage(payload: SubmitPayload, receipt: SubmissionReceipt): Promise<void> {
   const text = payload.text
   scheduleMobileConversationJumpToLatest()
   const editingState = editingQueuedMessageState.value
@@ -3555,37 +3565,32 @@ function onSubmitThreadMessage(payload: { text: string; imageUrls: string[]; fil
       ? editingState.queueIndex
       : undefined
   editingQueuedMessageState.value = null
-  if (isHomeRoute.value) {
-    void submitFirstMessageForNewThread(text, payload.imageUrls, payload.skills, payload.fileAttachments)
+  try {
+    if (isHomeRoute.value) {
+      await submitFirstMessageForNewThread(payload, receipt)
+      return
+    }
+    receipt.complete(await sendMessageToSelectedThread(text, payload.imageUrls, payload.skills, payload.mode, payload.fileAttachments, queueInsertIndex))
+  } catch {
+    // Desktop state reports the error. Keep a recoverable copy for this thread.
+    receipt.complete(false)
+  }
+}
+
+async function onEditQueuedMessage(messageId: string): Promise<void> {
+  const composer = threadComposerRef.value
+  if (!composer) return
+  if (composer.hasUnsavedDraft()) {
+    window.alert(t('Clear the input before editing a queued message.'))
     return
   }
-  void sendMessageToSelectedThread(text, payload.imageUrls, payload.skills, payload.mode, payload.fileAttachments, queueInsertIndex)
+  await takeQueuedMessage(messageId, (message, queueIndex) => {
+    if (threadComposerRef.value !== composer || composer.hasUnsavedDraft()) return false
+    composer.hydrateDraft(message)
+    editingQueuedMessageState.value = { threadId: selectedThreadId.value, queueIndex }
+    return true
+  })
 }
-
-function onEditQueuedMessage(messageId: string): void {
-  const queueIndex = selectedThreadQueuedMessages.value.findIndex((item) => item.id === messageId)
-  const message = queueIndex >= 0 ? selectedThreadQueuedMessages.value[queueIndex] : undefined
-  const composer = threadComposerRef.value
-  if (!message || !composer) return
-
-  if (composer.hasUnsavedDraft()) {
-    const shouldReplace = window.confirm('Replace the current draft with this queued message for editing?')
-    if (!shouldReplace) return
-  }
-
-  editingQueuedMessageState.value = selectedThreadId.value
-    ? { threadId: selectedThreadId.value, queueIndex }
-    : null
-  const payload: ComposerDraftPayload = {
-    text: message.text,
-    imageUrls: [...message.imageUrls],
-    fileAttachments: message.fileAttachments.map((attachment) => ({ ...attachment })),
-    skills: message.skills.map((skill) => ({ ...skill })),
-  }
-  composer.hydrateDraft(payload)
-  removeQueuedMessage(messageId)
-}
-
 
 function scheduleMobileConversationJumpToLatest(): void {
   if (!isMobile.value || isHomeRoute.value) return
@@ -4306,21 +4311,53 @@ function onInterruptTurn(): void {
   void interruptSelectedThreadTurn()
 }
 
-function onRollback(payload: { turnId: string }): void {
-  const targetTurnId = payload.turnId.trim()
-  if (targetTurnId.length > 0) {
-    const rollbackUserMessage = [...filteredMessages.value]
-      .reverse()
-      .find((message) => (
-        message.role === 'user'
-        && (message.turnId?.trim() ?? '') === targetTurnId
-        && message.text.trim().length > 0
-      ))
-    if (rollbackUserMessage?.text && threadComposerRef.value) {
-      threadComposerRef.value.appendTextToDraft(rollbackUserMessage.text)
-    }
+const versionGroups = ref(loadMessageVersions())
+const messageVersions = computed(() => {
+  const byIndex: Record<number, string[]> = {}
+  for (const group of versionGroups.value) {
+    if (group.threads.includes(selectedThreadId.value)) byIndex[group.turnIndex] = group.threads
   }
-  void rollbackSelectedThread(payload.turnId)
+  return byIndex
+})
+const editError = ref('')
+const isCreatingVersion = ref(false)
+
+async function onEditMessage(message: UiMessage, text: string): Promise<void> {
+  const source = selectedThreadId.value
+  if (isCreatingVersion.value || !source || source !== routeThreadId.value || !message.turnId || message.turnIndex == null) return
+  isCreatingVersion.value = true
+  editError.value = ''
+  try {
+    const id = await forkThreadFromTurn(source, message.turnIndex, message.turnId)
+    if (source !== routeThreadId.value || selectedThreadId.value !== source) return
+    if (!id) {
+      editError.value = isSelectedThreadInProgress.value
+        ? t('Finish the current turn before editing.')
+        : t('Could not create a version. Your original chat is unchanged.')
+      return
+    }
+    const draft: ComposerDraftPayload = {
+      text, imageUrls: message.images ?? [], skills: message.skills ?? [],
+      fileAttachments: (message.fileAttachments ?? []).map(file => ({ ...file, fsPath: file.path })),
+    }
+    const receipt = composerRecovery.begin(id, draft)
+    try {
+      await router.push({ name: 'thread', params: { threadId: id } })
+      await nextTick()
+      if (routeThreadId.value !== id || selectedThreadId.value !== id) {
+        receipt.complete(false)
+        return
+      }
+      versionGroups.value = linkMessageVersion(versionGroups.value, source, id, message.turnIndex)
+      scheduleMobileConversationJumpToLatest()
+      receipt.complete(await sendMessageToSelectedThread(text, draft.imageUrls, draft.skills, 'steer', draft.fileAttachments))
+    } catch {
+      receipt.complete(false)
+      editError.value = t('Could not send this version.')
+    }
+  } finally {
+    isCreatingVersion.value = false
+  }
 }
 
 function onImplementPlan(payload: { turnId: string }): void {
@@ -5019,45 +5056,49 @@ watch(isMobile, (mobile) => {
   }
 }, { immediate: true })
 
-async function submitFirstMessageForNewThread(
-  text: string,
-  imageUrls: string[] = [],
-  skills: Array<{ name: string; path: string }> = [],
-  fileAttachments: Array<{ label: string; path: string; fsPath: string }> = [],
-): Promise<void> {
-  try {
-    worktreeInitStatus.value = { phase: 'idle', title: '', message: '' }
-    let targetCwd = newThreadCwd.value
-    if (newThreadRuntime.value === 'worktree') {
-      worktreeInitStatus.value = {
-        phase: 'running',
-        title: t('Creating worktree'),
-        message: t('Creating a worktree and running setup.'),
-      }
-      try {
-        const created = await createWorktree(newThreadCwd.value, newWorktreeBaseBranch.value)
-        targetCwd = created.cwd
-        newThreadCwd.value = created.cwd
-        worktreeInitStatus.value = { phase: 'idle', title: '', message: '' }
-      } catch {
-        worktreeInitStatus.value = {
-          phase: 'error',
-          title: t('Worktree setup failed'),
-          message: t('Unable to create worktree. Try again or switch to Local project.'),
-        }
-        return
-      }
-    } else if (!targetCwd.trim()) {
-      const directory = await createProjectlessThreadDirectory(text)
-      targetCwd = directory.cwd
-      newThreadCwd.value = directory.cwd
+async function submitFirstMessageForNewThread(payload: SubmitPayload, receipt: SubmissionReceipt): Promise<void> {
+  const { text, imageUrls, skills, fileAttachments } = payload
+  worktreeInitStatus.value = { phase: 'idle', title: '', message: '' }
+  let targetCwd = newThreadCwd.value
+  if (newThreadRuntime.value === 'worktree') {
+    worktreeInitStatus.value = {
+      phase: 'running',
+      title: t('Creating worktree'),
+      message: t('Creating a worktree and running setup.'),
     }
-    const threadId = await sendMessageToNewThread(text, targetCwd, imageUrls, skills, fileAttachments)
-    if (!threadId) return
+    try {
+      const created = await createWorktree(newThreadCwd.value, newWorktreeBaseBranch.value)
+      targetCwd = created.cwd
+      newThreadCwd.value = created.cwd
+      worktreeInitStatus.value = { phase: 'idle', title: '', message: '' }
+    } catch {
+      worktreeInitStatus.value = {
+        phase: 'error',
+        title: t('Worktree setup failed'),
+        message: t('Unable to create worktree. Try again or switch to Local project.'),
+      }
+      receipt.complete(false)
+      return
+    }
+  } else if (!targetCwd.trim()) {
+    const directory = await createProjectlessThreadDirectory(text)
+    targetCwd = directory.cwd
+    newThreadCwd.value = directory.cwd
+  }
+  const started = await sendMessageToNewThread(text, targetCwd, imageUrls, skills, fileAttachments)
+  if (!started) {
+    receipt.complete(false)
+    return
+  }
+  const { threadId, accepted } = started
+  receipt.moveToThread(threadId)
+  // Route changes are independent of whether turn/start was acknowledged.
+  void accepted.then(receipt.complete)
+  try {
     await router.replace({ name: 'thread', params: { threadId } })
     scheduleMobileConversationJumpToLatest()
-  } catch {
-    // Error is already reflected in state.
+  } catch (error) {
+    desktopError.value = error instanceof Error ? error.message : 'Failed to open thread'
   }
 }
 
@@ -5087,8 +5128,9 @@ async function onTryDirectoryItem(payload: DirectoryTryItemPayload): Promise<voi
     : []
   try {
     const targetCwd = directoryCwd.value.trim() || composerCwd.value.trim()
-    const threadId = await sendMessageToNewThread(text, targetCwd, [], skills, [])
-    if (!threadId) return
+    const started = await sendMessageToNewThread(text, targetCwd, [], skills, [])
+    if (!started) return
+    const { threadId } = started
     await router.replace({ name: 'thread', params: { threadId } })
     scheduleMobileConversationJumpToLatest()
   } catch {

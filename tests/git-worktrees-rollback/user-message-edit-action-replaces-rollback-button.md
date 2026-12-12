@@ -1,28 +1,15 @@
-### User message edit action replaces rollback button
+### Edit a completed prompt as a new version
 
-#### Feature/Change Name
-The old rollback button is replaced with an `Edit message` action under each eligible user message, while keeping the existing behavior that appends the original text into the composer and rolls the thread back from that turn.
+#### Prerequisites
+Use a disposable project and an app server with experimental thread/fork beforeTurnId support. Prepare two completed turns and an unsent draft. Include a file in the second turn and record the file contents.
 
-#### Prerequisites/Setup
-1. Dev server running (`pnpm run dev`)
-2. An existing thread with at least one completed user/assistant turn
+#### Steps and expected results
+1. Click Edit message under the second prompt, change its text and press Escape. Verify the source conversation, files and draft are unchanged. No request should have been sent.
+2. Repeat and select Send as new version. Expect exactly one thread/fork with beforeTurnId, followed by one turn/start in a new chat. The new chat keeps only the first turn and the edited exchange. Its model, effort, mode and attachments match the selection. Neither thread/rollback nor rollback-files should run.
+3. Reload and use the version arrows to switch back and forth. The original conversation still has both prompts and its own draft. Only the version links are browser-local. The branches share a working directory.
+4. Repeat for the first prompt. The new thread starts with the edited prompt. Confirm that the explicit file Undo action remains separate.
+5. Reject the fork or return a copy containing the edited turn. Verify the editor stays open with the typed text and no turn starts. Navigate away during a slow fork and verify the replacement is never sent to another thread.
+6. Simulate a failed turn/start in the new chat. Reload and restore the pending copy manually. Check light and dark themes at desktop and mobile widths.
 
-#### Steps
-1. Open a thread with multiple completed turns
-2. Hover a completed user message
-3. Confirm `Edit message` appears under that user message
-4. Confirm assistant responses no longer show the old `Rollback` button
-5. Click `Edit message` on an earlier user message with recognizable text
-6. Observe the composer draft after the click
-7. Confirm the thread rolls back from the selected turn
-
-#### Expected Results
-- The action under eligible user messages is labeled `Edit message`
-- Assistant responses no longer render the old rollback action
-- Clicking `Edit message` appends the original user text into the composer
-- The existing rollback behavior still truncates the selected turn and later turns
-
-#### Rollback/Cleanup
-- Re-send the edited message if you want to recreate the conversation path
-
----
+#### Cleanup
+Archive the test threads, discard test drafts and remove the disposable browser profile.

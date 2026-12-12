@@ -172,4 +172,12 @@ function getMessagePreview(message: QueuedMessageRow): string {
 .queued-row-delete {
   @apply inline-flex h-6 w-6 items-center justify-center rounded-md border-0 bg-transparent text-zinc-400 transition hover:bg-zinc-200 hover:text-zinc-700;
 }
+
+@media (max-width: 480px) {
+  .queued-messages-inner { @apply px-2; }
+  .queued-row { @apply flex-wrap gap-1; }
+  .queued-row-icon { @apply hidden; }
+  .queued-row-actions { @apply w-full justify-end; }
+  .queued-row-actions button { @apply min-h-7; }
+}
 </style>

@@ -1,3 +1,4 @@
+import { composerRecovery } from '../components/content/composerRecovery'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   buildWorkspaceRootsProjectOrderState,
@@ -78,10 +79,12 @@ function installTestWindow(initialStorage: Record<string, string> = {}) {
   })
 }
 
+const snapshot = (state: unknown, revision = 'r1') => ({ state, revision })
+
 beforeEach(() => {
   vi.clearAllMocks()
-  gatewayMocks.getThreadQueueState.mockResolvedValue({})
-  gatewayMocks.setThreadQueueState.mockResolvedValue(undefined)
+  gatewayMocks.getThreadQueueState.mockResolvedValue(snapshot({}))
+  gatewayMocks.setThreadQueueState.mockResolvedValue('r2')
   gatewayMocks.getThreadTitleCache.mockResolvedValue({ titles: {} })
   gatewayMocks.getWorkspaceRootsState.mockRejectedValue(new Error('no workspace roots state'))
 })
@@ -496,6 +499,105 @@ describe('thinking effort preferences', () => {
     expect(state.selectedReasoningEffort.value).toBe('low')
   })
 
+  it('restores a catalog effort across model and provider switches and browser reload', async () => {
+    installTestWindow()
+    const model = 'astra'
+    const catalog = [
+      { id: model, defaultReasoningEffort: 'medium', supportedReasoningEfforts: ['medium', 'ultra', 'persistent'] },
+      { id: 'limited', defaultReasoningEffort: 'low', supportedReasoningEfforts: ['low', 'medium'] },
+    ]
+    let providerId = 'openai'
+    gatewayMocks.getSkillsList.mockResolvedValue([])
+    gatewayMocks.getCurrentModelConfig.mockImplementation(async () => ({
+      model, providerId, reasoningEffort: 'ultra', speedMode: 'standard',
+    }))
+    gatewayMocks.getAvailableModelIds.mockImplementation(async (options: { onReasoningMetadata: (models: unknown[]) => void }) => {
+      options.onReasoningMetadata(providerId === 'openai' ? catalog : [])
+      return [model, 'limited', 'unknown']
+    })
+
+    const state = useDesktopState()
+    await state.selectThread('')
+    expect(state.selectedReasoningEffort.value).toBe('ultra')
+    state.setSelectedReasoningEffort('persistent')
+    state.setSelectedModelIdForThread('__new-thread__', 'limited')
+    expect(state.selectedReasoningEffort.value).toBe('low')
+    state.setSelectedReasoningEffort('ultra')
+    expect(state.selectedReasoningEffort.value).toBe('low')
+    state.setSelectedModelId('unknown')
+    expect(state.selectedReasoningEffort.value).toBe('medium')
+    state.setSelectedModelId(model)
+    expect(state.selectedReasoningEffort.value).toBe('persistent')
+    providerId = 'openrouter'
+    await state.selectThread('')
+    expect(state.availableModelReasoningMetadata.value).toEqual([])
+    expect(state.selectedReasoningEffort.value).toBe('medium')
+    state.setSelectedReasoningEffort('high')
+
+    providerId = 'openai'
+    const reopened = useDesktopState()
+    await reopened.selectThread('')
+    expect(reopened.selectedReasoningEffort.value).toBe('persistent')
+    expect(gatewayMocks.getAvailableModelIds).toHaveBeenCalledTimes(3)
+  })
+
+  it('honors resumed effort, queues the selected effort and restores the local choice after reload', async () => {
+    installTestWindow()
+    const model = 'astra'
+    gatewayMocks.getSkillsList.mockResolvedValue([])
+    gatewayMocks.getCurrentModelConfig.mockResolvedValue({
+      model, providerId: 'openai', reasoningEffort: 'medium', speedMode: 'standard',
+    })
+    gatewayMocks.getAvailableModelIds.mockImplementation(async (options: { onReasoningMetadata: (models: unknown[]) => void }) => {
+      options.onReasoningMetadata([{
+        id: model, defaultReasoningEffort: 'medium', supportedReasoningEfforts: ['medium', 'ultra', 'persistent'],
+      }])
+      return [model]
+    })
+    gatewayMocks.resumeThread.mockResolvedValue({
+      model, modelProvider: 'openai', reasoningEffort: 'ultra', messages: [], inProgress: true,
+      activeTurnId: 'turn-1', turnIndexByTurnId: {}, hasMoreOlder: false,
+    })
+    const state = useDesktopState()
+    await state.selectThread('existing-thread')
+    expect(state.selectedReasoningEffort.value).toBe('ultra')
+    state.setSelectedReasoningEffort('persistent')
+    await state.sendMessageToSelectedThread('later', [], [], 'queue')
+    expect(state.selectedThreadQueuedMessages.value[0]).toMatchObject({ model, effort: 'persistent' })
+    const reopened = useDesktopState()
+    await reopened.selectThread('existing-thread')
+    expect(reopened.selectedReasoningEffort.value).toBe('persistent')
+  })
+
+  it('does not forward unsupported effort levels to a fallback model', async () => {
+    installTestWindow()
+    const model = 'astra'
+    const fallback = 'gpt-5.4-mini'
+    gatewayMocks.getSkillsList.mockResolvedValue([])
+    gatewayMocks.getCurrentModelConfig.mockResolvedValue({
+      model, providerId: 'openai', reasoningEffort: 'max', speedMode: 'standard',
+    })
+    gatewayMocks.getAvailableModelIds.mockImplementation(async (options: { onReasoningMetadata: (models: unknown[]) => void }) => {
+      options.onReasoningMetadata([
+        { id: model, defaultReasoningEffort: 'medium', supportedReasoningEfforts: ['medium', 'max'] },
+        { id: fallback, defaultReasoningEffort: 'low', supportedReasoningEfforts: ['low', 'medium'] },
+      ])
+      return [model, fallback]
+    })
+    gatewayMocks.resumeThread.mockResolvedValue({
+      model, modelProvider: 'openai', messages: [], inProgress: false,
+      activeTurnId: '', turnIndexByTurnId: {}, hasMoreOlder: false,
+    })
+    gatewayMocks.startThreadTurn.mockRejectedValueOnce(new Error('Model is not supported')).mockResolvedValueOnce('turn')
+    const state = useDesktopState()
+    await state.selectThread('fallback-thread')
+    await state.sendMessageToSelectedThread('try fallback')
+    expect(gatewayMocks.startThreadTurn.mock.calls.map(args => args.slice(3, 5))).toEqual([
+      [model, 'max'], [fallback, 'low'],
+    ])
+    expect(state.selectedReasoningEffort.value).toBe('low')
+  })
+
   it('captures model and Extra High when adding a message to a running thread queue', async () => {
     installTestWindow()
     gatewayMocks.getPendingServerRequests.mockResolvedValue([])
@@ -513,7 +615,7 @@ describe('thinking effort preferences', () => {
       'thread-queue': [expect.objectContaining({
         text: 'queued request', model: 'gpt-6.1-sol', effort: 'xhigh',
       })],
-    })
+    }, 'r1')
   })
 })
 
@@ -1386,5 +1488,252 @@ describe('thread subagents', () => {
     state.primeSelectedThread('empty')
     expect(state.selectedSubagents.value).toEqual([])
     state.stopPolling()
+  })
+})
+
+describe('composer delivery acknowledgement', () => {
+  it.each([false, true])('reports a rejected send without replaying it (running=%s)', async (inProgress) => {
+    installTestWindow()
+    const detail = {
+      model: 'gpt-6.1-sol', modelProvider: 'openai', messages: [], inProgress,
+      activeTurnId: inProgress ? 'turn-1' : '', turnIndexByTurnId: {}, hasMoreOlder: false,
+    }
+    gatewayMocks.getThreadDetail.mockResolvedValue(detail)
+    gatewayMocks.resumeThread.mockResolvedValue(detail)
+    gatewayMocks.startThreadTurn.mockRejectedValueOnce(new Error('send rejected'))
+    const state = useDesktopState()
+    state.primeSelectedThread('existing')
+    await state.loadMessages('existing')
+    expect(await state.sendMessageToSelectedThread('test')).toBe(false)
+    expect(gatewayMocks.startThreadTurn).toHaveBeenCalledTimes(1)
+    expect(state.error.value).toBe('send rejected')
+  })
+
+  it('does not send a failed tool reply as a second standalone request', async () => {
+    installTestWindow()
+    gatewayMocks.getPendingServerRequests.mockResolvedValueOnce([{
+      id: 1, method: 'item/tool/requestUserInput',
+      params: { threadId: 'existing', questions: [{ id: 'confirm' }] },
+    }])
+    gatewayMocks.replyToServerRequest.mockRejectedValueOnce(new Error('reply failed'))
+    const state = useDesktopState()
+    state.primeSelectedThread('existing')
+    state.startPolling()
+    await Promise.resolve()
+    expect(await state.sendMessageToSelectedThread('answer')).toBe(false)
+    expect(gatewayMocks.replyToServerRequest).toHaveBeenCalledTimes(1)
+    expect(gatewayMocks.startThreadTurn).not.toHaveBeenCalled()
+  })
+
+  it('returns the created thread immediately and removes the optimistic row after a failed turn', async () => {
+    installTestWindow()
+    gatewayMocks.startThread.mockResolvedValueOnce({ threadId: 'new', model: 'gpt-6.1-sol' })
+    gatewayMocks.persistThreadTitle.mockResolvedValue(undefined)
+    let reject!: (error: Error) => void
+    gatewayMocks.startThreadTurn.mockReturnValueOnce(new Promise((_, fail) => { reject = fail }))
+    const state = useDesktopState()
+    const started = await state.sendMessageToNewThread('new message', '/tmp/project')
+    expect(started?.threadId).toBe('new')
+    expect(state.messages.value.some(message => message.text === 'new message')).toBe(true)
+    reject(new Error('send failed'))
+    expect(await started?.accepted).toBe(false)
+    expect(state.messages.value.some(message => message.text === 'new message')).toBe(false)
+    expect(state.error.value).toBe('send failed')
+    expect(gatewayMocks.startThreadTurn).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('backend-owned message queues', () => {
+  const row = (id: string) => ({
+    id, text: id, imageUrls: [], skills: [], fileAttachments: [], collaborationMode: 'default' as const,
+  })
+  const refresh = { includeSelectedThreadMessages: false }
+  beforeEach(() => {
+    installTestWindow()
+    gatewayMocks.getPendingServerRequests.mockResolvedValue([])
+    gatewayMocks.subscribeCodexNotifications.mockReturnValue(vi.fn())
+    gatewayMocks.getThreadGroupsPage.mockResolvedValue({
+      groups: [{ projectName: 'Project', threads: [thread('chat', '/tmp/project')] }],
+      nextCursor: 'next-page',
+    })
+    gatewayMocks.resumeThread.mockResolvedValue(null)
+    gatewayMocks.getThreadDetail.mockResolvedValue({
+      messages: [], inProgress: true, activeTurnId: 'running', turnIndexByTurnId: {}, hasMoreOlder: false,
+    })
+  })
+
+  it('keeps queue ownership after a failed delete for both edit and steer', async () => {
+    const message = row('owned')
+    gatewayMocks.getThreadQueueState.mockResolvedValueOnce(snapshot({ chat: [message] }))
+    gatewayMocks.setThreadQueueState.mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline'))
+    const state = useDesktopState()
+    state.primeSelectedThread('chat')
+    await state.refreshAll(refresh)
+    const edit = vi.fn(() => true)
+    await state.takeQueuedMessage('owned', edit)
+    await state.steerQueuedMessage('owned')
+    expect(edit).not.toHaveBeenCalled()
+    expect(gatewayMocks.startThreadTurn).not.toHaveBeenCalled()
+    expect(state.selectedThreadQueuedMessages.value).toEqual([message])
+    expect(composerRecovery.unconfirmed('chat')).toEqual([])
+  })
+
+  it('recovers the dequeued message manually if navigation interrupts a delayed delete', async () => {
+    gatewayMocks.getThreadQueueState.mockResolvedValueOnce(snapshot({ chat: [row('moving')] }))
+    let saved!: () => void
+    gatewayMocks.setThreadQueueState.mockReturnValueOnce(new Promise<string>(resolve => { saved = () => resolve('r2') }))
+    const state = useDesktopState()
+    state.primeSelectedThread('chat')
+    await state.refreshAll(refresh)
+    const sending = state.steerQueuedMessage('moving')
+    state.primeSelectedThread('another')
+    saved()
+    await sending
+    expect(gatewayMocks.startThreadTurn).not.toHaveBeenCalled()
+    expect(composerRecovery.unconfirmed('another')).toEqual([])
+    const [copy] = composerRecovery.unconfirmed('chat')
+    expect(copy.draft.text).toBe('moving')
+    composerRecovery.remove('chat', copy)
+  })
+
+  it('recovers an unacknowledged steer with the original attachments', async () => {
+    const message = { ...row('image'), imageUrls: ['/file.png'] }
+    gatewayMocks.getThreadQueueState.mockResolvedValueOnce(snapshot({ chat: [message] }))
+    gatewayMocks.resumeThread.mockResolvedValue({ messages: [], model: 'gpt-6.1-sol', modelProvider: 'openai' })
+    gatewayMocks.startThreadTurn.mockResolvedValueOnce('')
+    const state = useDesktopState()
+    state.primeSelectedThread('chat')
+    await state.refreshAll(refresh)
+    await state.steerQueuedMessage('image')
+    expect(gatewayMocks.startThreadTurn).toHaveBeenCalledTimes(1)
+    expect(state.selectedThreadQueuedMessages.value).toEqual([])
+    const [copy] = composerRecovery.unconfirmed('chat')
+    expect(copy.draft.imageUrls).toEqual(['/file.png'])
+    composerRecovery.remove('chat', copy)
+  })
+
+  it('does not turn a confirmed write into a failed send after polling restarts', async () => {
+    let saved!: () => void
+    gatewayMocks.setThreadQueueState.mockReturnValueOnce(new Promise<string>(resolve => { saved = () => resolve('r2') }))
+    const state = useDesktopState()
+    state.primeSelectedThread('chat')
+    await state.refreshAll()
+    const result = state.sendMessageToSelectedThread('queued', [], [], 'queue')
+    await vi.waitFor(() => expect(gatewayMocks.setThreadQueueState).toHaveBeenCalledTimes(1))
+    state.stopPolling()
+    saved()
+    expect(await result).toBe(true)
+    expect(state.selectedThreadQueuedMessages.value).toEqual([])
+  })
+
+  it('acknowledges turn/start without blocking on the history read', async () => {
+    const state = useDesktopState()
+    state.primeSelectedThread('chat')
+    gatewayMocks.resumeThread.mockResolvedValue({ messages: [], model: 'gpt-6.1-sol', modelProvider: 'openai' })
+    gatewayMocks.startThreadTurn.mockResolvedValueOnce('accepted')
+    let finish!: (data: unknown) => void
+    gatewayMocks.getThreadDetail.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const accepted = vi.fn()
+    const result = state.sendMessageToSelectedThread('send').then(accepted)
+    try {
+      await vi.waitFor(() => expect(accepted).toHaveBeenCalledWith(true))
+      expect(gatewayMocks.getThreadDetail).toHaveBeenCalledTimes(1)
+    } finally {
+      finish({ messages: [], turnIndexByTurnId: {}, hasMoreOlder: false })
+      await result
+    }
+  })
+
+  it('resets the local cache on restart and ignores an earlier account response', async () => {
+    let finish!: (data: unknown) => void
+    gatewayMocks.getThreadQueueState
+      .mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      .mockResolvedValueOnce(snapshot({ chat: [row('current')] }))
+    const state = useDesktopState()
+    state.primeSelectedThread('chat')
+    const stale = state.refreshAll(refresh)
+    state.stopPolling()
+    state.startPolling()
+    await state.refreshAll(refresh)
+    finish(snapshot({ chat: [row('previous')] }))
+    await stale
+    expect(state.selectedThreadQueuedMessages.value).toEqual([row('current')])
+    expect(gatewayMocks.getThreadQueueState).toHaveBeenCalledTimes(2)
+    state.stopPolling()
+    expect(state.selectedThreadQueuedMessages.value).toEqual([])
+    expect(gatewayMocks.setThreadQueueState).not.toHaveBeenCalled()
+  })
+
+  it('retries failed reads before enqueueing and keeps queues outside the first page', async () => {
+    gatewayMocks.getThreadQueueState
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockRejectedValueOnce(new Error('still offline'))
+      .mockResolvedValueOnce(snapshot({ chat: [row('first')], hidden: [row('keep')] }))
+    const state = useDesktopState()
+    state.primeSelectedThread('chat')
+    await state.refreshAll()
+    expect(await state.sendMessageToSelectedThread('next', [], [], 'queue')).toBe(false)
+    expect(gatewayMocks.setThreadQueueState).not.toHaveBeenCalled()
+    await state.refreshAll({ ...refresh, forceThreadRefresh: true })
+    expect(gatewayMocks.setThreadQueueState).not.toHaveBeenCalled()
+    await state.loadMessages('chat')
+    expect(await state.sendMessageToSelectedThread('next', [], [], 'queue')).toBe(true)
+    expect(gatewayMocks.getThreadQueueState).toHaveBeenCalledTimes(3)
+    expect(gatewayMocks.setThreadQueueState).toHaveBeenCalledWith({
+      chat: [row('first'), expect.objectContaining({ text: 'next' })], hidden: [row('keep')],
+    }, 'r1')
+  })
+
+  it('ignores a stale turn refresh after local edits, writes in order and permits explicit emptying', async () => {
+    const initial = { chat: [row('first'), row('second')] }
+    let finish!: (data: unknown) => void
+    gatewayMocks.getThreadQueueState.mockResolvedValueOnce(snapshot(initial))
+      .mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    let saved!: () => void
+    gatewayMocks.setThreadQueueState.mockReturnValueOnce(new Promise<string>(resolve => { saved = () => resolve('r2') }))
+    const state = useDesktopState()
+    await state.refreshAll(refresh)
+    state.startPolling()
+    const emit = gatewayMocks.subscribeCodexNotifications.mock.calls[0][0]
+    for (const threadId of ['chat', 'another']) {
+      emit({ method: 'turn/completed', params: { threadId, turn: { id: 't', status: 'completed' } } })
+    }
+    expect(gatewayMocks.getThreadQueueState).toHaveBeenCalledTimes(2)
+    state.reorderQueuedMessage('second', 'first')
+    state.removeQueuedMessage('first')
+    expect(gatewayMocks.setThreadQueueState).toHaveBeenCalledTimes(1)
+    expect(gatewayMocks.setThreadQueueState).toHaveBeenCalledWith({ chat: [row('second'), row('first')] }, 'r1')
+    saved()
+    finish(snapshot(initial))
+    await vi.waitFor(() => expect(gatewayMocks.setThreadQueueState).toHaveBeenCalledTimes(2))
+    expect(state.selectedThreadQueuedMessages.value).toEqual([row('second')])
+    state.removeQueuedMessage('second')
+    expect(gatewayMocks.setThreadQueueState).toHaveBeenLastCalledWith({}, 'r2')
+    state.stopPolling()
+  })
+
+  it('reloads a concurrent change without replaying the rejected write', async () => {
+    gatewayMocks.getThreadQueueState.mockResolvedValueOnce(snapshot({ chat: [row('original')] }))
+      .mockResolvedValueOnce(snapshot({ chat: [row('external')] }, 'new'))
+    gatewayMocks.setThreadQueueState.mockResolvedValueOnce(null)
+    const state = useDesktopState()
+    state.primeSelectedThread('chat')
+    await state.refreshAll()
+    expect(await state.sendMessageToSelectedThread('stale', [], [], 'queue')).toBe(false)
+    await vi.waitFor(() => expect(state.selectedThreadQueuedMessages.value).toEqual([row('external')]))
+    expect(gatewayMocks.setThreadQueueState).toHaveBeenCalledTimes(1)
+    await state.removeQueuedMessage('external')
+    expect(gatewayMocks.setThreadQueueState).toHaveBeenLastCalledWith({}, 'new')
+  })
+
+  it('restores the last confirmed state and reports a failed enqueue', async () => {
+    gatewayMocks.getThreadQueueState.mockResolvedValueOnce(snapshot({ chat: [row('keep')] }))
+    gatewayMocks.setThreadQueueState.mockRejectedValueOnce(new Error('offline'))
+    const state = useDesktopState()
+    state.primeSelectedThread('chat')
+    await state.refreshAll()
+    expect(await state.sendMessageToSelectedThread('retry', [], [], 'queue')).toBe(false)
+    expect(state.selectedThreadQueuedMessages.value).toEqual([row('keep')])
+    expect(state.queueError.value).toBeTruthy()
   })
 })

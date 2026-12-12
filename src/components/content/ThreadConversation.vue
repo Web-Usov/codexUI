@@ -214,7 +214,7 @@
 
         <div v-else class="message-row" :data-role="message.role" :data-message-type="message.messageType || ''">
           <div class="message-stack" :data-role="message.role">
-            <article class="message-body" :data-role="message.role">
+            <article class="message-body" :class="{ 'message-body-editing': editingId === message.id }" :data-role="message.role">
               <ul
                 v-if="message.images && message.images.length > 0"
                 class="message-image-list"
@@ -262,7 +262,12 @@
                 </a>
               </div>
 
-              <article v-if="message.text.length > 0" class="message-card" :data-role="message.role">
+              <MessageEditor
+                v-if="editingId === message.id"
+                :initial="message.text" :busy="editBusy" :error="editError"
+                @cancel="editingId = ''" @send="sendEdit(message, $event)"
+              />
+              <article v-else-if="message.text.length > 0" class="message-card" :data-role="message.role">
                 <div v-if="message.isAutomationRun" class="automation-message-label">
                   <span>{{ t('Sent via automation') }}</span>
                   <code v-if="message.automationDisplayName">{{ message.automationDisplayName }}</code>
@@ -536,14 +541,17 @@
                 class="message-toolbar"
                 :data-role="message.role"
               >
+                <MessageVersions v-if="showEditMessageButton(message) && message.turnIndex != null && versions[message.turnIndex]"
+                  :threads="versions[message.turnIndex]" :active="activeThreadId" @open="emit('openVersion', $event)" />
                 <MessageTime v-if="message.sentAtMs" :ms="message.sentAtMs" :source="message.timeSource" />
                 <button
-                  v-if="showEditMessageButton(message)"
+                  v-if="showEditMessageButton(message) && !editingId"
+                  :disabled="editBusy || threadBusy"
                   type="button"
                   class="message-edit-button"
                   :aria-label="t('Edit this message')"
                   :title="t('Edit this message')"
-                  @click="editMessage(message.id)"
+                  @click="beginEdit(message.id)"
                 >
                   <IconTablerFilePencil class="icon-svg message-edit-icon" />
                   <span class="message-edit-label">{{ t('Edit message') }}</span>
@@ -767,6 +775,8 @@ import type { UiFileChange, UiLiveOverlay, UiMessage, UiPlanStep, UiServerReques
 import { updateThreadFileChanges } from '../../api/codexGateway'
 import { useFeedbackDiagnostics } from '../../composables/useFeedbackDiagnostics'
 import { t } from '../../composables/useUiLanguage'
+import MessageEditor from './MessageEditor.vue'
+import MessageVersions from './MessageVersions.vue'
 import MessageTime from './MessageTime.vue'
 import { applyInlineMarkdownMarkers, type InlineSegment, type InlineToken } from '../../utils/inlineEmphasis'
 import { useMobile } from '../../composables/useMobile'
@@ -1160,6 +1170,10 @@ const props = defineProps<{
   liveOverlay: UiLiveOverlay | null
   isLoading: boolean
   activeThreadId: string
+  editBusy: boolean
+  threadBusy: boolean
+  editError: string
+  versions: Record<number, string[]>
   cwd: string
   hasMorePersistedAbove?: boolean
   isLoadingPersistedAbove?: boolean
@@ -1168,7 +1182,9 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   forkThread: [payload: { threadId: string; turnIndex: number }]
-  rollback: [payload: { turnId: string }]
+  edit: [message: UiMessage, text: string]
+  openVersion: [threadId: string]
+  beginEdit: []
   implementPlan: [payload: { turnId: string }]
   respondServerRequest: [payload: { id: number; result?: unknown; error?: { code?: number; message: string } }]
 }>()
@@ -2170,25 +2186,31 @@ function forkResponse(anchorMessageId: string): void {
   })
 }
 
-const editableTurnIdByMessageId = computed<Record<string, string>>(() => {
-  const next: Record<string, string> = {}
+const editingId = ref('')
+// A steer inside a turn has no independent history boundary. Only the initial
+// user prompt can be edited without silently dropping earlier input.
+const editableIds = computed(() => {
+  const turns = new Set<string>()
+  const ids = new Set<string>()
   for (const message of props.messages) {
-    if (message.role !== 'user' || typeof message.turnIndex !== 'number') continue
-    const turnId = typeof message.turnId === 'string' && message.turnId.length > 0 ? message.turnId : ''
-    if (!turnId || message.text.trim().length === 0) continue
-    next[message.id] = turnId
+    if (message.role !== 'user' || !message.turnId || turns.has(message.turnId)) continue
+    turns.add(message.turnId)
+    if (message.turnIndex != null && message.text.trim() && !message.isAutomationRun) ids.add(message.id)
   }
-  return next
+  return ids
 })
 
 function showEditMessageButton(message: UiMessage): boolean {
-  return typeof editableTurnIdByMessageId.value[message.id] === 'string'
+  return editableIds.value.has(message.id)
 }
 
-function editMessage(messageId: string): void {
-  const turnId = editableTurnIdByMessageId.value[messageId]
-  if (!turnId) return
-  emit('rollback', { turnId })
+function beginEdit(id: string) {
+  emit('beginEdit')
+  editingId.value = id
+}
+
+function sendEdit(message: UiMessage, text: string) {
+  if (showEditMessageButton(message) && !props.editBusy) emit('edit', message, text)
 }
 
 function splitPlainTextByLinks(text: string): InlineToken[] {
@@ -4087,6 +4109,7 @@ watch(
   () => props.activeThreadId,
   async () => {
     autoFollowOutput.value = true
+    editingId.value = ''
     modalImageUrl.value = ''
     isLoadingMore.value = false
     fileChangeActionState.value = {}
@@ -4345,6 +4368,8 @@ onBeforeUnmount(() => {
   align-self: flex-end;
 }
 
+.message-body-editing { width: 100%; }
+
 .message-toolbar {
   @apply mt-1 flex flex-wrap items-center gap-x-2 gap-y-1;
 }
@@ -4354,12 +4379,12 @@ onBeforeUnmount(() => {
 }
 
 @media (hover: hover) {
-  .message-toolbar button {
+  .message-toolbar > button {
     @apply opacity-0 transition-opacity duration-150;
   }
 
-  .message-row:hover .message-toolbar button,
-  .message-toolbar:focus-within button {
+  .message-row:hover .message-toolbar > button,
+  .message-toolbar:focus-within > button {
     @apply opacity-100;
   }
 }

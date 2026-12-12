@@ -11,6 +11,13 @@
         'thread-composer-shell--drag-active': isDragActive,
       }"
     >
+      <div v-if="recoveryItem" class="thread-composer-recovery" role="status">
+        <span>{{ t('Delivery unconfirmed') }} ({{ unconfirmed.length }})</span>
+        <span class="truncate flex-1 min-w-12">{{ recoveryItem.draft.text || t('Attachments') }}</span>
+        <button type="button" :disabled="!canRestore" @click="restoreUnconfirmed">{{ t('Restore draft') }}</button>
+        <button type="button" @click="composerRecovery.remove(activeThreadId, recoveryItem)">{{ t('Discard copy') }}</button>
+        <span v-if="!canRestore" class="w-full">{{ t('Clear the input before restoring.') }}</span>
+      </div>
       <div v-if="selectedImages.length > 0" class="thread-composer-attachments">
         <div v-for="image in selectedImages" :key="image.id" class="thread-composer-attachment">
           <img class="thread-composer-attachment-image" :src="image.url" :alt="image.name || 'Selected image'" />
@@ -450,7 +457,9 @@ import type {
   UiThreadTokenUsage,
   UiTokenUsageBreakdown,
 } from '../../types/codex'
+import { reasoningOptionsForModel } from '../../utils/reasoningEffort'
 import { useDictation } from '../../composables/useDictation'
+import { composerRecovery, type SubmissionReceipt } from './composerRecovery'
 import { useMobile } from '../../composables/useMobile'
 import { useUiLanguage } from '../../composables/useUiLanguage'
 import {
@@ -541,7 +550,7 @@ export type ThreadComposerExposed = {
 }
 
 const emit = defineEmits<{
-  submit: [payload: SubmitPayload]
+  submit: [payload: SubmitPayload, receipt: SubmissionReceipt]
   interrupt: []
   'update:selected-collaboration-mode': [mode: CollaborationModeKind]
   'update:selected-model': [modelId: string]
@@ -652,21 +661,9 @@ const isAndroid = typeof navigator !== 'undefined' && /Android/i.test(navigator.
 const DRAFT_STORAGE_PREFIX = 'codex-web-local.thread-draft.v1.'
 let lastActiveThreadId = ''
 
-const allReasoningOptions: Array<{ value: ReasoningEffort; label: string }> = [
-  { value: 'none', label: 'None' },
-  { value: 'minimal', label: 'Minimal' },
-  { value: 'low', label: 'Low' },
-  { value: 'medium', label: 'Medium' },
-  { value: 'high', label: 'High' },
-  { value: 'xhigh', label: 'Extra high' },
-]
-const reasoningOptions = computed(() => {
-  const metadata = props.modelReasoningMetadata?.find((row) => row.id === props.selectedModel)
-  const supported = metadata?.supportedReasoningEfforts ?? []
-  return supported.length > 0
-    ? allReasoningOptions.filter((option) => supported.includes(option.value))
-    : allReasoningOptions
-})
+const reasoningOptions = computed(() => reasoningOptionsForModel(
+  props.modelReasoningMetadata?.find((row) => row.id === props.selectedModel),
+))
 function formatModelLabel(modelId: string): string {
   return modelId.trim().replace(/^gpt/i, 'GPT')
 }
@@ -1034,16 +1031,25 @@ function buildContextUsageView(
   }
 }
 
+const unconfirmed = computed(() => composerRecovery.unconfirmed(props.activeThreadId))
+const recoveryItem = computed(() => unconfirmed.value[0])
+const canRestore = computed(() => !hasUnsavedDraft.value && !draft.value && !pendingAttachmentCount.value
+  && !isGoalModeSelected.value && dictationState.value === 'idle' && !isInteractionDisabled.value)
+
+function restoreUnconfirmed(): void {
+  const entry = recoveryItem.value
+  if (!entry || !canRestore.value) return
+  hydrateDraft(entry.draft)
+  composerRecovery.remove(props.activeThreadId, entry)
+}
+
 function onSubmit(mode: 'steer' | 'queue' = 'steer'): void {
   const text = draft.value.trim()
   if (!canSubmit.value) return
-  emit('submit', {
-    text: buildComposerSubmitText(text, isGoalModeSelected.value),
-    imageUrls: selectedImages.value.map((image) => image.url),
-    fileAttachments: [...fileAttachments.value],
-    skills: selectedSkills.value.map((s) => ({ name: s.name, path: s.path })),
-    mode,
-  })
+  const snapshot = getCurrentDraftPayload()
+  if (isGoalModeSelected.value) snapshot.text = buildComposerSubmitText(text, true)
+  const receipt = composerRecovery.begin(props.activeThreadId, snapshot)
+  emit('submit', { ...snapshot, text: snapshot.text.trim(), mode }, receipt)
   clearPersistedDraftForThread(props.activeThreadId)
   clearDraftState()
   isComposerExpanded.value = false
@@ -1223,7 +1229,7 @@ function disableGoalMode(): void {
 }
 
 function onReasoningEffortSelect(value: string): void {
-  emit('update:selected-reasoning-effort', value as ReasoningEffort)
+  emit('update:selected-reasoning-effort', value)
 }
 
 function onToggleSpeedMode(): void {
@@ -2006,7 +2012,7 @@ onMounted(() => {
 defineExpose<ThreadComposerExposed>({
   hydrateDraft,
   appendTextToDraft,
-  hasUnsavedDraft: () => hasUnsavedDraft.value,
+  hasUnsavedDraft: () => !canRestore.value,
 })
 
 onBeforeUnmount(() => {
@@ -2095,6 +2101,16 @@ watch(
 
 .thread-composer:has(.thread-composer-input-wrap--expanded) .thread-composer-shell {
   @apply mx-auto flex h-full w-full max-w-[min(var(--chat-column-max,72rem),100%)] flex-col shadow-2xl;
+}
+
+.thread-composer-recovery {
+  @apply mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs;
+  color: inherit;
+}
+
+.thread-composer-recovery button {
+  @apply border-0 bg-transparent p-0 underline underline-offset-2 disabled:opacity-50;
+  color: inherit;
 }
 
 .thread-composer-shell--drag-active {

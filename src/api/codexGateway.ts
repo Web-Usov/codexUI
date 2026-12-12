@@ -32,7 +32,6 @@ import {
 } from './normalizers/v2'
 import type {
   SpeedMode,
-  ReasoningEffort as UiReasoningEffort,
   UiAccountEntry,
   UiAccountQuotaStatus,
   UiAccountUnavailableReason,
@@ -60,12 +59,9 @@ import type {
   UiThreadAutomationStatus,
 } from '../types/codex'
 import { normalizePathForUi } from '../pathUtils.js'
+import { normalizeReasoningEffort, type ModelReasoningMetadata } from '../utils/reasoningEffort.js'
 
-export type ModelReasoningMetadata = {
-  id: string
-  defaultReasoningEffort: UiReasoningEffort | ''
-  supportedReasoningEfforts: UiReasoningEffort[]
-}
+export type { ModelReasoningMetadata }
 
 type CurrentModelConfig = {
   model: string
@@ -214,7 +210,7 @@ let cachedWorkspaceRootsState: WorkspaceRootsState | null = null
 export type StoredQueuedMessage = {
   id: string
   model?: string
-  effort?: UiReasoningEffort | ''
+  effort?: ReasoningEffort | ''
   text: string
   imageUrls: string[]
   skills: Array<{ name: string; path: string }>
@@ -695,13 +691,6 @@ async function enrichThreadMessagesWithFallback(threadId: string, messages: UiMe
   } catch {
     return messages
   }
-}
-
-function normalizeReasoningEffort(value: unknown): ReasoningEffort | '' {
-  const allowed: ReasoningEffort[] = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh']
-  return typeof value === 'string' && allowed.includes(value as ReasoningEffort)
-    ? (value as ReasoningEffort)
-    : ''
 }
 
 function normalizeSpeedMode(value: unknown): SpeedMode {
@@ -1502,7 +1491,7 @@ export async function removeAccount(storageId: string): Promise<AccountsListResu
 
 export type ResumedThread = {
   model: string
-  reasoningEffort: UiReasoningEffort | ''
+  reasoningEffort: ReasoningEffort | ''
   modelProvider: string
   messages: UiMessage[]
   inProgress: boolean
@@ -1556,7 +1545,7 @@ export async function resumeThread(threadId: string): Promise<ResumedThread> {
     const messages = normalizeThreadMessagesV2(payload, startTurnIndex)
     return {
       model: normalizeThreadModelFromPayload(payload),
-      reasoningEffort: normalizeReasoningEffort((payload as { reasoningEffort?: unknown }).reasoningEffort) as UiReasoningEffort | '',
+      reasoningEffort: normalizeReasoningEffort((payload as { reasoningEffort?: unknown }).reasoningEffort),
       modelProvider: normalizeThreadModelProviderFromPayload(payload),
       messages,
       agentEvents: agentEventsForTurns(payload.thread.turns),
@@ -1703,6 +1692,8 @@ export type StartedThread = {
 }
 
 export type ForkedThread = {
+  turnIndexByTurnId: ThreadTurnIndexById
+  hasMoreOlder: boolean
   agentEvents: AgentEvent[]
   threadId: string
   cwd: string
@@ -1734,35 +1725,37 @@ export async function startThread(cwd?: string, model?: string): Promise<Started
   }
 }
 
-export async function forkThread(threadId: string): Promise<ForkedThread>
-export async function forkThread(threadId: string, cwd: string | undefined, model: string | undefined): Promise<StartedThread>
-export async function forkThread(
+export async function forkThreadHistory(
   threadId: string,
-  cwd?: string,
-  model?: string,
-): Promise<StartedThread | ForkedThread> {
-  if (arguments.length <= 1) {
-    try {
-      const payload = await callRpc<ThreadForkResponse & ThreadReadResponse & { thread?: { id?: string; cwd?: string } }>('thread/fork', {
-        threadId,
-        persistExtendedHistory: true,
-      })
-      const forkedThreadId = normalizeThreadIdFromPayload(payload)
-      if (!forkedThreadId) {
-        throw new Error('thread/fork did not return a thread id')
-      }
-      return {
-        threadId: forkedThreadId,
-        cwd: normalizeThreadCwdFromPayload(payload),
-        model: normalizeThreadModelFromPayload(payload),
-        agentEvents: agentEventsForTurns(payload.thread.turns),
-        messages: normalizeThreadMessagesV2(payload, readThreadTurnStartIndex(payload)),
-      }
-    } catch (error) {
-      throw normalizeCodexApiError(error, `Failed to fork thread ${threadId}`, 'thread/fork')
-    }
+  boundary: { beforeTurnId: string; turnIndex: number } | { lastTurnId: string; turnIndex: number },
+): Promise<ForkedThread> {
+  const { turnIndex, ...selector } = boundary
+  const payload = await callRpc<ThreadForkResponse>('thread/fork', {
+    threadId, ...selector, persistExtendedHistory: true,
+  })
+  const forkId = normalizeThreadIdFromPayload(payload).trim()
+  const offset = readThreadTurnStartIndex(payload)
+  const turns = payload.thread?.turns
+  const count = 'beforeTurnId' in boundary ? turnIndex : turnIndex + 1
+  // Older servers can silently ignore a fork boundary. Never send into a full
+  // copy by mistake, nor attempt to truncate the source thread.
+  if (!forkId || forkId === threadId || !Array.isArray(turns) || offset + turns.length !== count
+    || ('beforeTurnId' in boundary && turns.some(turn => turn.id === boundary.beforeTurnId))
+    || ('lastTurnId' in boundary && turns.at(-1)?.id !== boundary.lastTurnId)) {
+    throw new Error('Unexpected thread fork boundary')
   }
+  return {
+    threadId: forkId,
+    cwd: normalizeThreadCwdFromPayload(payload),
+    model: normalizeThreadModelFromPayload(payload),
+    agentEvents: agentEventsForTurns(turns),
+    messages: normalizeThreadMessagesV2(payload, offset),
+    turnIndexByTurnId: buildTurnIndexByTurnId(payload, offset),
+    hasMoreOlder: offset > 0,
+  }
+}
 
+export async function forkThread(threadId: string, cwd?: string, model?: string): Promise<StartedThread> {
   try {
     const normalizedThreadId = threadId.trim()
     if (!normalizedThreadId) {
@@ -2101,12 +2094,13 @@ export async function getAvailableModelIds(options: { includeProviderModels?: bo
   options.onReasoningMetadata?.(payload.data.flatMap((row) => {
     const id = row.id || row.model
     if (!id) return []
-    const supportedReasoningEfforts = (row.supportedReasoningEfforts ?? [])
-      .map((option) => normalizeReasoningEffort(option.reasoningEffort))
-      .filter((effort): effort is UiReasoningEffort => effort !== '')
+    const efforts = Array.isArray(row.supportedReasoningEfforts) ? row.supportedReasoningEfforts : []
+    const supportedReasoningEfforts = [...new Set(efforts
+      .map(option => normalizeReasoningEffort(option?.reasoningEffort))
+      .filter(Boolean))]
     return [{
       id,
-      defaultReasoningEffort: normalizeReasoningEffort(row.defaultReasoningEffort) as UiReasoningEffort | '',
+      defaultReasoningEffort: normalizeReasoningEffort(row.defaultReasoningEffort),
       supportedReasoningEfforts,
     }]
   }))
@@ -2553,7 +2547,7 @@ function normalizeStoredQueuedMessage(value: unknown): StoredQueuedMessage | nul
     skills,
     fileAttachments,
     model: typeof record.model === 'string' ? record.model.trim() : '',
-    effort: normalizeReasoningEffort(record.effort) as UiReasoningEffort | '',
+    effort: normalizeReasoningEffort(record.effort),
     collaborationMode: record.collaborationMode === 'plan' ? 'plan' : 'default',
   }
 }
@@ -2619,28 +2613,28 @@ function invalidateWorkspaceRootsStateCache(): void {
   cachedWorkspaceRootsState = null
 }
 
-export async function getThreadQueueState(): Promise<ThreadQueueState> {
+export async function getThreadQueueState(): Promise<{ state: ThreadQueueState; revision: string }> {
   const response = await fetch('/codex-api/thread-queue-state')
   const payload = (await response.json()) as unknown
   if (!response.ok) {
     throw new Error('Failed to load thread queue state')
   }
-  const envelope =
-    payload && typeof payload === 'object' && !Array.isArray(payload)
-      ? (payload as Record<string, unknown>)
-      : {}
-  return normalizeThreadQueueState(envelope.data)
+  const data = asRecord(asRecord(payload)?.data)
+  const revision = response.headers.get('etag')
+  if (!data || !revision) throw new Error('Invalid thread queue state')
+  return { state: normalizeThreadQueueState(data), revision }
 }
 
-export async function setThreadQueueState(nextState: ThreadQueueState): Promise<void> {
+export async function setThreadQueueState(nextState: ThreadQueueState, revision: string): Promise<string | null> {
   const response = await fetch('/codex-api/thread-queue-state', {
     method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'If-Match': revision },
     body: JSON.stringify(normalizeThreadQueueState(nextState)),
   })
-  if (!response.ok) {
-    throw new Error('Failed to save thread queue state')
-  }
+  if (response.status === 412) return null
+  const next = response.headers.get('etag')
+  if (!response.ok || !next) throw new Error('Failed to save thread queue state')
+  return next
 }
 
 export async function createWorktree(sourceCwd: string, baseBranch?: string): Promise<WorktreeCreateResult> {

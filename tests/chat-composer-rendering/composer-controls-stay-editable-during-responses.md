@@ -28,3 +28,25 @@ Model, skill, thinking, and plan controls remain usable while a thread turn is i
 
 #### Rollback/Cleanup
 - Remove any disposable queued messages or test skill selections from the thread.
+
+### Manual recovery after an unconfirmed submission
+
+#### Prerequisites/Setup
+Use an isolated test project with a disposable existing chat, one skill, a local image, a text file and a test transport that can delay or reject individual RPC calls. Run in light and dark themes.
+
+#### Steps
+1. Reject `thread/start` on a new chat. Submit a unique prompt with the image, file and skill.
+2. Select **Restore draft**, allow `thread/start`, and reject the first `turn/start` after opening the created chat.
+3. Refresh the created chat. Restore the prompt again and send with a successful `turn/start`.
+4. On an existing chat, delay a new submission, type a different draft and reject the delayed submission. Switch threads and return, then refresh.
+5. Empty the field, restore the failed prompt and check its contents. Repeat the failure and choose **Discard copy**.
+6. Queue a prompt while another turn runs. Allow the queue save and reload the page.
+
+#### Expected Results
+- Each unconfirmed submission offers a manual recovery in the originating or newly created chat. There is no automatic replay or left-over optimistic user row after rejection.
+- Restore stays disabled while newer input is present. The newer draft survives refresh independently.
+- Restoration includes the original text, image, file and skill. Acknowledged, discarded and successfully queued submissions do not reappear as failed sends.
+- Both themes show readable recovery controls.
+
+#### Rollback/Cleanup
+Remove transport overrides, discard remaining test copies, clear test drafts and remove disposable queue entries.

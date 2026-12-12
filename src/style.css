@@ -257,6 +257,26 @@
   @apply text-zinc-300;
 }
 
+:root.dark .queued-messages-inner {
+  @apply border-zinc-700 bg-zinc-800;
+}
+
+:root.dark .queued-row-text,
+:root.dark .thread-composer-recovery {
+  @apply text-zinc-200;
+}
+
+:root.dark .queued-row-steer,
+:root.dark .queued-row-edit {
+  @apply border-zinc-600 bg-zinc-800 text-zinc-200 hover:bg-zinc-700;
+}
+
+:root.dark .queued-row.is-drop-target,
+:root.dark .queued-row-drag:hover,
+:root.dark .queued-row-delete:hover {
+  @apply bg-zinc-700 text-zinc-100;
+}
+
 :root.dark .thread-composer-shell {
   @apply border-zinc-700 bg-zinc-800;
 }

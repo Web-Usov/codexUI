@@ -30,3 +30,18 @@
 
 #### Rollback/Cleanup
 - Reset each tested thread back to its original model selection if you changed an existing conversation for the test.
+
+### Thinking levels advertised by each model
+
+#### Prerequisites
+Use a disposable test session with an isolated Codex home. Provide a model catalog where A supports `medium`, `xhigh`, `max`, `ultra`, `persistent` and `future-mode`. Give B only `low` and `medium`, with default `low`. Provide a second provider with the same model ID as A and no effort metadata. Record the test server's RPC calls.
+
+#### Steps and expected results
+1. Open a new chat in light mode. Select A and open Thinking. Confirm each advertised level appears exactly once, in catalog order. Choose Persistent and start a turn. Both `effort` and `collaborationMode.settings.reasoning_effort` in `turn/start` must be `persistent`.
+2. While the turn runs, choose Ultra and queue another message. Switch to Medium and reload the page. The current choice must still be Medium. When the first turn finishes, confirm the queued turn uses A and `ultra` in both fields.
+3. Choose Max, open a different chat and reopen the first chat. Confirm Max survives a refresh even with a different default in `config/read`. Switch to B. Only Low and Medium should appear, with Low selected. Switch back to A and confirm Max returns.
+4. Repeat the picker check in dark mode. On the new-chat screen choose Persistent for A, then switch to the second provider. Confirm only the legacy options through Extra high are offered. Return to the first provider and verify Persistent is restored.
+5. Check the RPC log. Changing Thinking or switching models within the loaded catalog must not request the model list again.
+
+#### Cleanup
+Stop any pending test turns, clear remaining test messages from the queue, and discard the isolated session.

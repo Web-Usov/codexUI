@@ -1,3 +1,5 @@
+> Legacy rollback scenario. For current prompt editing see [message versions](user-message-edit-action-replaces-rollback-button.md). Explicit file Undo and Redo remain separate actions.
+
 ### Feature: Rollback API/UI no longer requires turn index in rollback payload
 
 #### Prerequisites

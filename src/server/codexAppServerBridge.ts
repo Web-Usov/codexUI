@@ -14,6 +14,7 @@ import { writeFile } from 'node:fs/promises'
 import { handleAccountRoutes } from './accountRoutes.js'
 import { buildAppServerArgs } from './appServerRuntimeConfig.js'
 import { callRpcWithRateLimitDecodeRecovery } from './rateLimitDecodeRecovery.js'
+import { normalizeReasoningEffort } from '../utils/reasoningEffort.js'
 import { makeThreadTitle } from '../utils/threadTitle.js'
 import { createJsonRpcLineReader } from './jsonRpcLineReader.js'
 import { handleReviewRoutes } from './reviewGit.js'
@@ -5188,26 +5189,27 @@ function normalizeThreadQueueState(value: unknown): ThreadQueueState {
 
 let threadQueueMutationChain: Promise<unknown> = Promise.resolve()
 
-async function readThreadQueueState(): Promise<ThreadQueueState> {
-  const statePath = getCodexGlobalStatePath()
+async function readGlobalStateForQueue(): Promise<Record<string, unknown>> {
   try {
-    const raw = await readFile(statePath, 'utf8')
-    const payload = asRecord(JSON.parse(raw)) ?? {}
-    return normalizeThreadQueueState(payload[THREAD_QUEUE_STATE_KEY])
-  } catch {
-    return {}
+    const raw = await readFile(getCodexGlobalStatePath(), 'utf8')
+    const payload = asRecord(JSON.parse(raw))
+    if (!payload) throw new Error('Invalid Codex global state')
+    return payload
+  } catch (error) {
+    // Unreadable state must never be treated as an empty queue on a subsequent PUT.
+    if (getErrorCode(error) === 'ENOENT') return {}
+    throw error
   }
+}
+
+async function readThreadQueueState(): Promise<ThreadQueueState> {
+  const payload = await readGlobalStateForQueue()
+  return normalizeThreadQueueState(payload[THREAD_QUEUE_STATE_KEY])
 }
 
 async function writeThreadQueueStateUnlocked(nextState: ThreadQueueState): Promise<void> {
   const statePath = getCodexGlobalStatePath()
-  let payload: Record<string, unknown> = {}
-  try {
-    const raw = await readFile(statePath, 'utf8')
-    payload = asRecord(JSON.parse(raw)) ?? {}
-  } catch {
-    payload = {}
-  }
+  const payload = await readGlobalStateForQueue()
   const normalized = normalizeThreadQueueState(nextState)
   if (Object.keys(normalized).length > 0) {
     payload[THREAD_QUEUE_STATE_KEY] = normalized
@@ -5230,11 +5232,18 @@ async function withThreadQueueStateUpdate<T>(
   return run
 }
 
-async function writeThreadQueueState(nextState: ThreadQueueState): Promise<void> {
-  await withThreadQueueStateUpdate(() => ({
-    nextState: normalizeThreadQueueState(nextState),
-    result: undefined,
-  }))
+function queueRevision(state: ThreadQueueState): string {
+  return '"' + createHash('sha256').update(JSON.stringify(state)).digest('hex') + '"'
+}
+
+class QueueConflict extends Error {}
+
+// Check under the same lock used by the processor to pop the next turn.
+async function writeThreadQueueState(nextState: ThreadQueueState, expected: string): Promise<string> {
+  return withThreadQueueStateUpdate(current => {
+    if (queueRevision(current) !== expected) throw new QueueConflict()
+    return { nextState, result: queueRevision(nextState) }
+  })
 }
 
 async function appendThreadQueuedMessage(threadId: string, message: StoredQueuedMessage): Promise<void> {
@@ -5247,13 +5256,6 @@ async function appendThreadQueuedMessage(threadId: string, message: StoredQueued
     },
     result: undefined,
   }))
-}
-
-function normalizeReasoningEffort(value: unknown): ReasoningEffort | '' {
-  const allowed: ReasoningEffort[] = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh']
-  return typeof value === 'string' && allowed.includes(value as ReasoningEffort)
-    ? (value as ReasoningEffort)
-    : ''
 }
 
 function normalizeCollaborationModeReasoningEffort(value: ReasoningEffort | '' | null | undefined): ReasoningEffort | null {
@@ -6591,11 +6593,13 @@ export class BackendQueueProcessor {
       if (!next) return
       try {
         await this.startQueuedTurn(next)
-        if (await this.hasQueuedTurns(threadId)) {
-          this.scheduleThreadQueueDrain(threadId)
-        }
       } catch {
         await this.restoreQueuedTurn(next)
+        this.scheduleThreadQueueDrain(threadId)
+        return
+      }
+      // A failed tail read must never requeue a turn the app server has accepted.
+      if (await this.hasQueuedTurns(threadId)) {
         this.scheduleThreadQueueDrain(threadId)
       }
     } catch {
@@ -6741,11 +6745,13 @@ export class BackendQueueProcessor {
     if (turn.message.effort) params.effort = turn.message.effort
 
     try {
-      const settings = await this.resolveCollaborationModeSettings(turn.message.collaborationMode)
+      const settings = turn.message.model
+        ? { model: turn.message.model, reasoningEffort: turn.message.effort || null }
+        : await this.resolveCollaborationModeSettings(turn.message.collaborationMode)
       params.collaborationMode = {
         mode: turn.message.collaborationMode,
         settings: {
-          model: turn.message.model || settings.model,
+          model: settings.model,
           reasoning_effort: turn.message.effort || settings.reasoningEffort,
           developer_instructions: null,
         },
@@ -7993,6 +7999,8 @@ export function createCodexBridgeMiddleware(): CodexBridgeMiddleware {
 
       if (req.method === 'GET' && url.pathname === '/codex-api/thread-queue-state') {
         const state = await readThreadQueueState()
+        res.setHeader('Cache-Control', 'no-store')
+        res.setHeader('ETag', queueRevision(state))
         setJson(res, 200, { data: state })
         return
       }
@@ -8597,7 +8605,19 @@ export function createCodexBridgeMiddleware(): CodexBridgeMiddleware {
           setJson(res, 400, { error: 'Invalid body: expected object' })
           return
         }
-        await writeThreadQueueState(normalizeThreadQueueState(record))
+        const expected = req.headers['if-match']
+        if (!expected) {
+          setJson(res, 428, { error: 'Reload the queue before saving' })
+          return
+        }
+        try {
+          const revision = await writeThreadQueueState(normalizeThreadQueueState(record), expected)
+          res.setHeader('ETag', revision)
+        } catch (error) {
+          if (!(error instanceof QueueConflict)) throw error
+          setJson(res, 412, { error: 'The queue has changed' })
+          return
+        }
         void backendQueueProcessor.scheduleAllQueuedThreads()
         setJson(res, 200, { ok: true })
         return
