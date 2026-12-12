@@ -450,6 +450,20 @@ const ru: Record<string, string> = {
   'When busy, send as': 'Если занято, отправлять как',
   'Steer': 'Направить',
   'Queue': 'В очередь',
+  'Notifications': 'Уведомления',
+  'Play sound': 'Звук уведомлений',
+  'Use the system notification sound if available.': 'Воспроизводить системный звук, если он доступен.',
+  'Notify when another chat needs attention or a reply is ready in the background.': 'Сообщать о новых ответах и запросах в фоновых чатах.',
+  'Requires a supported browser and HTTPS or localhost.': 'Нужны поддерживаемый браузер и HTTPS или localhost.',
+  'Allow notifications in browser settings.': 'Разрешите уведомления в настройках браузера.',
+  'Codex reply ready': 'Ответ Codex готов',
+  'Codex needs approval': 'Codex ждёт подтверждения',
+  'Codex needs a response': 'Codex ждёт ответа',
+  'New': 'Создать',
+  'Copy': 'Копировать',
+  'Copied': 'Скопировано',
+  'Implement plan': 'Выполнить план',
+  'Sent via automation': 'Отправлено автоматически',
   'Appearance': 'Внешний вид',
   'System': 'Системная',
   'Dark': 'Темная',
@@ -887,7 +901,7 @@ const LANGUAGE_LABELS: Record<UiLanguage, string> = {
 function readStoredLanguage(): UiLanguage {
   if (typeof window === 'undefined') return 'en'
   const raw = window.localStorage.getItem(UI_LANGUAGE_STORAGE_KEY)?.trim()
-  if (raw === 'zh-CN' || raw === 'ru') return raw
+  if (raw === 'en' || raw === 'zh-CN' || raw === 'ru') return raw
   const defaultLanguage = import.meta.env.VITE_DEFAULT_UI_LANGUAGE
   return defaultLanguage === 'zh-CN' || defaultLanguage === 'ru' ? defaultLanguage : 'en'
 }

@@ -7,7 +7,8 @@
 1. Select Russian as the UI language.
 2. Open the home screen, Skills Hub, an existing chat, and the composer controls.
 3. Open the project import and export controls, and inspect the export dialog.
-4. Switch between light and dark themes.
+4. Switch between light and dark themes. Check Notifications, terminal and message actions.
+5. With `VITE_DEFAULT_UI_LANGUAGE=ru` and no saved preference, check that Russian is selected. Select English and refresh. English must persist.
 
 #### Expected Results
 - New navigation, plugin, automation, composer, project, and dialog labels appear in Russian.
