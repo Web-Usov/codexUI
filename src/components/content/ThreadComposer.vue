@@ -2496,7 +2496,17 @@ watch(
 
 
 .thread-composer-actions {
-  @apply ml-auto flex min-w-0 items-center gap-2;
+  @apply ml-auto flex min-w-0 shrink-0 items-center gap-2;
+}
+
+@media (max-width: 480px) {
+  .thread-composer-controls,
+  .thread-composer-actions {
+    @apply gap-1;
+  }
+  .thread-composer-active-mode span {
+    @apply sr-only;
+  }
 }
 
 .thread-composer-actions--recording {

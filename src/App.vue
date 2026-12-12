@@ -264,7 +264,7 @@
                   :options="uiLanguageOptions"
                   :placeholder="t('UI language')"
                   menu-align="end"
-                  @update:model-value="setUiLanguage($event as 'en' | 'zh-CN')"
+                  @update:model-value="setUiLanguage($event as 'en' | 'zh-CN' | 'ru')"
                 />
               </div>
               <button class="sidebar-settings-row" type="button" :title="SETTINGS_HELP.chatWidth" @click="cycleChatWidth">
@@ -571,19 +571,30 @@
             </span>
           </template>
           <template #actions>
-            <ComposerDropdown
-              v-if="canShowTerminalToggle"
-              class="content-header-terminal-command"
-              :class="{ 'is-open': isComposerTerminalOpen }"
-              :model-value="terminalHeaderDropdownValue"
-              :options="terminalHeaderDropdownOptions"
-              :placeholder="terminalCommandPlaceholder"
-              :selected-prefix-icon="IconTablerTerminal"
-              :icon-only="true"
-              menu-align="end"
-              :empty-label="t('No commands')"
-              @update:model-value="onSelectHeaderTerminalCommand"
-            />
+            <div v-if="canShowTerminalToggle" class="terminal-controls" :class="{ 'is-open': isComposerTerminalOpen }">
+              <button
+                type="button"
+                class="terminal-toggle"
+                :aria-label="terminalToggleLabel"
+                :title="isThreadTerminalAvailable ? terminalToggleLabel + ' (' + terminalShortcutLabel + ')' : terminalToggleLabel"
+                :aria-pressed="isComposerTerminalOpen"
+                :disabled="!isThreadTerminalAvailable"
+                @click="toggleComposerTerminal"
+              >
+                <IconTablerTerminal class="h-4 w-4" />
+              </button>
+              <ComposerDropdown
+                v-if="isThreadTerminalAvailable && terminalHeaderQuickCommands.length"
+                class="content-header-terminal-command"
+                model-value=""
+                :options="terminalHeaderQuickCommands"
+                :placeholder="t('Terminal command')"
+                :icon-only="true"
+                menu-align="end"
+                :empty-label="t('No commands')"
+                @update:model-value="openTerminalAndRunCommand"
+              />
+            </div>
             <HeaderGitBranchDropdown
               v-if="canShowContentHeaderBranchDropdown"
               class="content-header-branch-dropdown"
@@ -1034,7 +1045,8 @@
                     @reorder="onReorderQueuedMessage"
                   />
                   <ThreadTerminalPanel
-                    v-if="selectedThreadTerminalOpen && selectedThreadId && composerCwd"
+                    v-if="isThreadTerminalAvailable && selectedThreadTerminalOpen && selectedThreadId && composerCwd"
+                    :key="selectedThreadId"
                     ref="threadTerminalPanelRef"
                     class="content-thread-terminal-panel"
                     :thread-id="selectedThreadId"
@@ -1303,7 +1315,6 @@ const { t, uiLanguage, uiLanguageOptions, setUiLanguage } = useUiLanguage()
 const SIDEBAR_COLLAPSED_STORAGE_KEY = 'codex-web-local.sidebar-collapsed.v1'
 const ACCOUNTS_SECTION_COLLAPSED_STORAGE_KEY = 'codex-web-local.accounts-section-collapsed.v1'
 const TERMINAL_QUICK_COMMAND_STORAGE_KEY = 'codex-web-local.terminal-quick-commands.v1'
-const TOGGLE_TERMINAL_COMMAND_VALUE = '__toggle_terminal__'
 const worktreeName = import.meta.env.VITE_WORKTREE_NAME ?? 'unknown'
 const appVersion = import.meta.env.VITE_APP_VERSION ?? 'unknown'
 const SETTINGS_HELP = {
@@ -1328,7 +1339,7 @@ type TerminalHeaderQuickCommand = {
 }
 
 type ThreadTerminalPanelExposed = {
-  runQuickCommand: (command: string, custom?: boolean) => Promise<void>
+  runQuickCommand: (command: string) => Promise<void>
 }
 
 type DirectoryTryItemPayload = {
@@ -1581,10 +1592,9 @@ const threadTerminalPanelRef = ref<ThreadTerminalPanelExposed | null>(null)
 const homeTerminalOpen = ref(false)
 const isTerminalInputFocused = ref(false)
 const isTerminalKeyboardFocusFallbackActive = ref(false)
-const isThreadTerminalAvailable = ref(true)
+const isThreadTerminalAvailable = ref(false)
 const terminalProjectQuickCommands = ref<ThreadTerminalQuickCommand[]>([])
 const terminalStoredQuickCommands = ref<TerminalHeaderQuickCommand[]>(loadTerminalStoredQuickCommands())
-const terminalHeaderDropdownValue = ref('')
 const editingQueuedMessageState = ref<{ threadId: string; queueIndex: number } | null>(null)
 const isRouteSyncInProgress = ref(false)
 const directoryTryInFlightKey = ref('')
@@ -1847,12 +1857,8 @@ const composerCwd = computed(() => {
   if (isHomeRoute.value) return newThreadCwd.value.trim()
   return selectedThread.value?.cwd?.trim() ?? ''
 })
-const canShowTerminalToggle = computed(() => (
-  isThreadTerminalAvailable.value && (
-    (isHomeRoute.value && composerCwd.value.length > 0) ||
-    (route.name === 'thread' && selectedThreadId.value.length > 0)
-  )
-))
+const canShowTerminalToggle = computed(() => Boolean(composerCwd.value) &&
+  (isHomeRoute.value || (route.name === 'thread' && Boolean(selectedThreadId.value))))
 const canShowContentHeaderBranchDropdown = computed(() => (
   (route.name === 'thread' && selectedThreadId.value.length > 0) ||
   (isHomeRoute.value && isNewThreadCwdGitRepo.value)
@@ -2144,9 +2150,10 @@ const terminalShortcutLabel = computed(() => {
   }
   return 'Ctrl+J'
 })
-const terminalCommandPlaceholder = computed(() => (
-  isComposerTerminalOpen.value ? t('Terminal') : t('Open terminal')
-))
+const terminalToggleLabel = computed(() => {
+  if (!isThreadTerminalAvailable.value) return t('Terminal unavailable on this host')
+  return isComposerTerminalOpen.value ? t('Hide terminal') : t('Open terminal')
+})
 const terminalHeaderQuickCommands = computed<TerminalHeaderQuickCommand[]>(() => {
   const storedByValue = new Map(terminalStoredQuickCommands.value.map((command) => [command.value, command]))
   const combined: TerminalHeaderQuickCommand[] = [
@@ -2163,10 +2170,6 @@ const terminalHeaderQuickCommands = computed<TerminalHeaderQuickCommand[]>(() =>
   return combined
     .sort(compareTerminalQuickCommands)
 })
-const terminalHeaderDropdownOptions = computed(() => [
-  { label: isComposerTerminalOpen.value ? t('Hide terminal') : t('Open terminal'), value: TOGGLE_TERMINAL_COMMAND_VALUE },
-  ...terminalHeaderQuickCommands.value.map((command) => ({ label: command.label, value: command.value })),
-])
 const goalStatusOptions: ThreadGoalStatus[] = ['active', 'paused', 'blocked', 'usageLimited', 'budgetLimited', 'complete']
 const selectedThreadGoal = ref<ThreadGoal | null>(null)
 const isGoalEditorOpen = ref(false)
@@ -2282,7 +2285,6 @@ onMounted(() => {
   void refreshTelegramStatus()
   void loadFreeModeStatus()
   void refreshThreadTerminalStatus()
-  void refreshTerminalQuickCommands()
 })
 
 watch(visibleFeedbackErrors, (values, oldValues) => {
@@ -3255,7 +3257,7 @@ function onWindowKeyDown(event: KeyboardEvent): void {
 }
 
 function toggleComposerTerminal(): void {
-  if (!isThreadTerminalAvailable.value) return
+  if (!canShowTerminalToggle.value || !isThreadTerminalAvailable.value) return
   if (isHomeRoute.value) {
     if (!composerCwd.value) return
     homeTerminalOpen.value = !homeTerminalOpen.value
@@ -3270,16 +3272,6 @@ function toggleComposerTerminal(): void {
   }
 }
 
-function onSelectHeaderTerminalCommand(command: string): void {
-  terminalHeaderDropdownValue.value = ''
-  if (!command) return
-  if (command === TOGGLE_TERMINAL_COMMAND_VALUE) {
-    toggleComposerTerminal()
-    return
-  }
-  void openTerminalAndRunCommand(command)
-}
-
 async function openTerminalAndRunCommand(command: string): Promise<void> {
   if (!isThreadTerminalAvailable.value || !composerCwd.value) return
   if (isHomeRoute.value) {
@@ -3289,8 +3281,10 @@ async function openTerminalAndRunCommand(command: string): Promise<void> {
   } else {
     return
   }
+  const context = composerThreadContextId.value
+  const cwd = composerCwd.value
   const panel = await waitForTerminalPanel()
-  if (!panel) return
+  if (!panel || context !== composerThreadContextId.value || cwd !== composerCwd.value) return
   try {
     await panel.runQuickCommand(command)
     recordHeaderTerminalCommandUse(command)
@@ -3311,14 +3305,13 @@ async function waitForTerminalPanel(): Promise<ThreadTerminalPanelExposed | null
 
 async function refreshTerminalQuickCommands(): Promise<void> {
   const cwd = composerCwd.value.trim()
-  if (!cwd) {
-    terminalProjectQuickCommands.value = []
-    return
-  }
+  terminalProjectQuickCommands.value = []
+  if (!cwd || !isThreadTerminalAvailable.value) return
   try {
-    terminalProjectQuickCommands.value = await getThreadTerminalQuickCommands(cwd)
+    const commands = await getThreadTerminalQuickCommands(cwd)
+    if (cwd === composerCwd.value.trim()) terminalProjectQuickCommands.value = commands
   } catch {
-    terminalProjectQuickCommands.value = []
+    // Manual terminal input remains available without project commands.
   }
 }
 
@@ -4853,7 +4846,7 @@ watch(
 )
 
 watch(
-  () => composerCwd.value,
+  () => [composerCwd.value, isThreadTerminalAvailable.value],
   () => {
     void refreshTerminalQuickCommands()
   },
@@ -5411,20 +5404,20 @@ async function loadWorktreeBranches(sourceCwd: string): Promise<void> {
   @apply w-full;
 }
 
-.content-header-terminal-command {
-  @apply max-w-48;
+.terminal-controls {
+  @apply inline-flex h-8 shrink-0 items-center rounded-full border border-zinc-200 bg-white text-zinc-700;
 }
 
-.content-header-terminal-command :deep(.composer-dropdown-trigger) {
-  @apply h-8 rounded-full border border-zinc-200 bg-white px-3 text-xs text-zinc-700 outline-none transition hover:bg-zinc-50 focus:border-zinc-300;
+.terminal-toggle {
+  @apply inline-flex h-full w-9 items-center justify-center rounded-full hover:bg-zinc-100 disabled:opacity-50;
 }
 
-.content-header-terminal-command :deep(.composer-dropdown-prefix-icon) {
-  @apply h-4 w-4 text-zinc-500;
+.terminal-controls.is-open {
+  @apply bg-zinc-100 text-zinc-950;
 }
 
-.content-header-terminal-command.is-open :deep(.composer-dropdown-trigger) {
-  @apply border-zinc-300 bg-zinc-100 text-zinc-950;
+.terminal-controls .content-header-terminal-command :deep(.composer-dropdown-trigger) {
+  @apply h-6 w-6 justify-center rounded-none rounded-r-full border-0 border-l border-zinc-200 bg-transparent p-0 text-inherit;
 }
 
 .content-header-terminal-command :deep(.composer-dropdown-menu-wrap) {
@@ -5441,16 +5434,10 @@ async function loadWorktreeBranches(sourceCwd: string): Promise<void> {
   @apply block truncate;
 }
 
-.content-header-terminal-command :deep(.composer-dropdown-trigger) {
-  @apply rounded-full border border-zinc-200 bg-white px-2.5 py-1.5 text-xs text-zinc-700 transition hover:bg-zinc-50;
-}
-
-.content-header-terminal-command :deep(.composer-dropdown-prefix-icon),
 .content-header-branch-dropdown :deep(.composer-dropdown-prefix-icon) {
   @apply h-4 w-4 text-zinc-600;
 }
 
-.content-header-terminal-command :deep(.composer-dropdown-trigger),
 .content-header-branch-dropdown :deep(.composer-dropdown-trigger) {
   @apply gap-0.5;
 }

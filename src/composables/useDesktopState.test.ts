@@ -25,7 +25,6 @@ const gatewayMocks = vi.hoisted(() => ({
   getThreadQueueState: vi.fn(),
   getThreadTitleCache: vi.fn(),
   getWorkspaceRootsState: vi.fn(),
-  generateThreadTitle: vi.fn(),
   interruptThreadTurn: vi.fn(),
   persistThreadTitle: vi.fn(),
   renameThread: vi.fn(),
@@ -1154,6 +1153,8 @@ describe('provider model selection', () => {
     await state.refreshAll({ includeSelectedThreadMessages: false, awaitAncillaryRefreshes: true })
     await state.sendMessageToNewThread('hi', '/tmp/project')
 
+    expect(gatewayMocks.persistThreadTitle).toHaveBeenCalledWith('codex-thread', 'Hi')
+    expect(gatewayMocks.persistThreadTitle).toHaveBeenCalledTimes(1)
     expect(gatewayMocks.startThread).toHaveBeenCalledWith('/tmp/project', 'gpt-5.5')
     expect(gatewayMocks.startThreadTurn).toHaveBeenCalledWith(
       'codex-thread',

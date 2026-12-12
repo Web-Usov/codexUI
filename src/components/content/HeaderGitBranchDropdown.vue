@@ -703,6 +703,12 @@ onBeforeUnmount(() => window.removeEventListener('pointerdown', onDocumentPointe
   @apply text-red-700;
 }
 
+@media (max-width: 480px) {
+  .header-git-trigger-label {
+    @apply sr-only;
+  }
+}
+
 @media (max-width: 640px) {
   .header-git-menu-wrap {
     @apply left-2 right-2 top-[4.5rem];

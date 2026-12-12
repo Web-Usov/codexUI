@@ -12,7 +12,7 @@ Terminal quick commands are discovered from the current project instead of using
 
 #### Steps
 1. Open the terminal panel for that project
-2. Open the `Run...` dropdown
+2. Open the arrow next to the terminal button
 3. Verify each `package.json` script appears with the detected package manager, such as `pnpm run <script>`, `yarn <script>`, `bun run <script>`, or `npm run <script>`
 4. Verify simple `Makefile` targets appear as `make <target>`
 5. Verify root-level `*.sh` / `*.cmd` files appear as `./<file>`
@@ -20,7 +20,7 @@ Terminal quick commands are discovered from the current project instead of using
 7. Select one discovered command and confirm it is sent to the terminal
 8. Reopen the dropdown after running commands multiple times
 9. If the project has more commands than fit in the menu, scroll the dropdown and verify lower-priority entries such as `./scripts/<file>.sh` remain reachable
-10. From a closed terminal state on a remote server, select a command immediately after opening the `Run...` menu and confirm it runs after the terminal attaches
+10. From a closed terminal state on a remote server, select a command immediately after opening the quick command menu and confirm it runs after the terminal attaches
 
 #### Expected Results
 - The dropdown is based on the current project `cwd`

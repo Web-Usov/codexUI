@@ -134,6 +134,7 @@ export class ThreadTerminalManager {
       ? ''
       : requestedSessionId || this.activeSessionIdByThreadId.get(threadId) || ''
     const existing = existingSessionId ? this.sessions.get(existingSessionId) : null
+    if (existing && existing.threadId !== threadId) throw new Error('Terminal belongs to another thread')
     if (existing) {
       this.activeSessionIdByThreadId.set(threadId, existing.id)
       this.resize(existing.id, params.cols, params.rows)
@@ -150,7 +151,7 @@ export class ThreadTerminalManager {
     const session = this.createSession({
       threadId,
       cwd: params.cwd,
-      sessionId: requestedSessionId || randomUUID(),
+      sessionId: requestedSessionId && !this.sessions.has(requestedSessionId) ? requestedSessionId : randomUUID(),
       cols: params.cols,
       rows: params.rows,
     })
@@ -338,7 +339,10 @@ export class ThreadTerminalManager {
     if (this.platform === 'win32') {
       return process.env.COMSPEC || 'cmd.exe'
     }
-    return process.env.SHELL || '/bin/zsh'
+    const preferred = process.env.SHELL
+    if (preferred && this.exists(preferred)) return preferred
+    if (this.platform === 'darwin' && this.exists('/bin/zsh')) return '/bin/zsh'
+    return this.exists('/bin/bash') ? '/bin/bash' : '/bin/sh'
   }
 
   private resolveCwd(value: string): string {
@@ -408,8 +412,16 @@ function loadTerminalSpawn(): SpawnTerminal {
       // Fall back to maintained node-pty when the legacy prebuild exists but cannot load.
     }
   }
-  const terminal = require('node-pty') as { spawn: SpawnTerminal }
-  return terminal.spawn
+  try {
+    return (require('node-pty') as { spawn: SpawnTerminal }).spawn
+  } catch (nativeError) {
+    // Minimal Linux hosts may have the JS wrapper but no compiler or pty.node.
+    try {
+      return (require('@lydell/node-pty') as { spawn: SpawnTerminal }).spawn
+    } catch {
+      throw nativeError
+    }
+  }
 }
 
 function repairNativePtyBuild(packageName: string): void {

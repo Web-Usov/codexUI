@@ -216,3 +216,24 @@ describe('readThreadInProgressFromResponse', () => {
     expect(readThreadInProgressFromResponse(response)).toBe(true)
   })
 })
+
+it('prefers exact times and labels turn boundary fallbacks only for the first user and final answer', () => {
+  const payload = threadReadResponseWithContent([
+    { type: 'userMessage', id: 'u', clientId: null, content: [{ type: 'text', text: 'Hi', text_elements: [] }] },
+    { type: 'agentMessage', id: 'm', text: 'Working', phase: null, memoryCitation: null },
+    { type: 'agentMessage', id: 'a', text: 'Done', phase: null, memoryCitation: null },
+  ])
+  const turn = payload.thread.turns[0]
+  expect(normalizeThreadMessagesV2(payload).every(m => m.sentAtMs === undefined)).toBe(true)
+  turn.startedAt = 1700000000
+  turn.completedAt = 1700000060
+  expect(normalizeThreadMessagesV2(payload).map(m => [m.sentAtMs, m.timeSource])).toEqual([
+    [1700000000000, 'turnStart'], [undefined, undefined], [1700000060000, 'turnEnd'],
+  ])
+  Object.assign(turn.items[0], { timestamp: 1700000000123 })
+  Object.assign(turn.items[1], { timestamp: 'invalid' })
+  Object.assign(turn.items[2], { createdAt: '2023-11-14T22:14:15.000Z' })
+  expect(normalizeThreadMessagesV2(payload).map(m => [m.sentAtMs, m.timeSource])).toEqual([
+    [1700000000123, undefined], [undefined, undefined], [1700000055000, undefined],
+  ])
+})

@@ -697,6 +697,7 @@
   @apply text-zinc-400;
 }
 
+:root.dark .message-text-flow .message-bold-text,
 :root.dark .message-bold-text {
   @apply text-zinc-100;
 }
@@ -705,6 +706,7 @@
   @apply text-zinc-200;
 }
 
+:root.dark .message-text-flow .message-strikethrough-text,
 :root.dark .message-strikethrough-text {
   @apply text-zinc-400;
 }
@@ -731,6 +733,10 @@
 
 :root.dark .automation-message-label code {
   @apply bg-zinc-800/80 text-zinc-300;
+}
+
+:root.dark .message-time {
+  @apply text-zinc-400;
 }
 
 :root.dark .message-copy-button {
@@ -983,12 +989,17 @@
   @apply border-zinc-700 bg-zinc-900 text-zinc-300 hover:bg-zinc-800;
 }
 
-:root.dark .content-header-terminal-command .composer-dropdown-trigger {
-  @apply border-zinc-700 bg-zinc-900 text-zinc-300 hover:bg-zinc-800 focus:border-zinc-600;
+:root.dark .terminal-controls {
+  @apply border-zinc-700 bg-zinc-900 text-zinc-300;
 }
 
-:root.dark .content-header-terminal-command.is-open .composer-dropdown-trigger {
-  @apply border-zinc-600 bg-zinc-800 text-zinc-100;
+:root.dark .terminal-toggle:hover,
+:root.dark .terminal-controls.is-open {
+  @apply bg-zinc-800 text-zinc-100;
+}
+
+:root.dark .terminal-controls .content-header-terminal-command .composer-dropdown-trigger {
+  @apply border-zinc-700 bg-transparent text-zinc-300;
 }
 
 :root.dark .content-header-branch-dropdown.is-review-open .composer-dropdown-trigger {
@@ -1444,6 +1455,7 @@
   @apply border-zinc-600 bg-zinc-800;
 }
 
+:root.dark .message-text-flow .message-file-link,
 :root.dark .message-file-link {
   @apply text-blue-400 hover:text-blue-300;
 }

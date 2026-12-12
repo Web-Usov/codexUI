@@ -2,6 +2,8 @@ import { agentEventsForItem, groupAgentEvents, hydrateAgentEvents, mergeAgentEve
 import type { ThreadAlert } from './useThreadNotifications'
 import type { ZenModelMetadata } from '../types/zenModels'
 import { computed, ref } from 'vue'
+import { makeThreadTitle } from '../utils/threadTitle'
+import { t } from './useUiLanguage'
 import {
 
   archiveThread,
@@ -29,7 +31,6 @@ import {
   setWorkspaceRootsState,
   getThreadTitleCache,
   persistThreadTitle,
-  generateThreadTitle,
   resumeThread,
 
   startThread,
@@ -42,7 +43,7 @@ import {
   type WorkspaceRootsState,
 } from '../api/codexGateway'
 import { CodexApiError } from '../api/codexErrors'
-import { normalizeFileChangeStatus, toUiFileChanges } from '../api/normalizers/v2'
+import { messageTimeMs, normalizeFileChangeStatus, toUiFileChanges } from '../api/normalizers/v2'
 import type {
   CollaborationModeKind,
   CollaborationModeOption,
@@ -682,6 +683,8 @@ function areMessageFieldsEqual(first: UiMessage, second: UiMessage): boolean {
     first.id === second.id &&
     first.role === second.role &&
     first.text === second.text &&
+    first.sentAtMs === second.sentAtMs &&
+    first.timeSource === second.timeSource &&
     areStringArraysEqual(first.images, second.images) &&
     areUiFileChangesEqual(first.fileChanges, second.fileChanges) &&
     first.fileChangeStatus === second.fileChangeStatus &&
@@ -2634,6 +2637,7 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
     const nextMessage: UiMessage = {
       id: `optimistic-user:${threadId}:${Date.now()}`,
       role: 'user',
+      sentAtMs: Date.now(),
       text,
       images: imageUrls.length > 0 ? [...imageUrls] : undefined,
       skills: skills.length > 0 ? skills.map((skill) => ({ name: skill.name, path: skill.path })) : undefined,
@@ -3622,6 +3626,7 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
         id,
         role: 'assistant',
         text,
+        sentAtMs: messageTimeMs(item.createdAt) ?? messageTimeMs(item.timestamp) ?? Date.now(),
         messageType: 'agentMessage.live',
       }
     }
@@ -4223,22 +4228,6 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
       return await getWorkspaceRootsState()
     } catch {
       return null
-    }
-  }
-
-  async function requestThreadTitleGeneration(threadId: string, prompt: string, cwd: string | null): Promise<void> {
-    if (threadTitleById.value[threadId]) return
-    const trimmed = prompt.trim()
-    if (!trimmed) return
-    const truncated = trimmed.length > 300 ? trimmed.slice(0, 300) : trimmed
-    try {
-      const title = await generateThreadTitle(truncated, cwd)
-      if (!title || threadTitleById.value[threadId]) return
-      threadTitleById.value = { ...threadTitleById.value, [threadId]: title }
-      applyThreadFlags()
-      void persistThreadTitle(threadId, title)
-    } catch {
-      // Title generation is best-effort.
     }
   }
 
@@ -5124,7 +5113,12 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
       }
       if (!threadId) return ''
 
-      insertOptimisticThread(threadId, targetCwd, nextText || '[Image]')
+      const title = makeThreadTitle(nextText) || makeThreadTitle(fileAttachments[0]?.label ?? '') || t('Image')
+      if (!threadTitleById.value[threadId]) {
+        threadTitleById.value = { ...threadTitleById.value, [threadId]: title }
+        void persistThreadTitle(threadId, title)
+      }
+      insertOptimisticThread(threadId, targetCwd, nextText || title)
       appendOptimisticUserMessage(threadId, nextText, imageUrls, skills, fileAttachments)
       blockInterruptUntilThreadIsPersisted(threadId)
       resumedThreadById.value = {
@@ -5147,9 +5141,6 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
       )
       setTurnErrorForThread(threadId, null)
       setThreadInProgress(threadId, true)
-      const capturedThreadId = threadId
-      const capturedCwd = targetCwd || null
-      const capturedPrompt = nextText
       void startTurnForThread(threadId, nextText, imageUrls, skills, fileAttachments, selectedMode)
         .catch((unknownError) => {
           shouldAutoScrollOnNextAgentEvent = false
@@ -5162,7 +5153,6 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
         .finally(() => {
           isSendingMessage.value = false
         })
-      void requestThreadTitleGeneration(capturedThreadId, capturedPrompt, capturedCwd)
       return threadId
     } catch (unknownError) {
       shouldAutoScrollOnNextAgentEvent = false
