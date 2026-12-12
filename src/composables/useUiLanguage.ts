@@ -813,6 +813,7 @@ const ru: Record<string, string> = {
   'Loading models for plan mode...': 'Загрузка моделей для режима плана...',
   'Type a message... (@ for files)': 'Введите сообщение... (@ для файлов)',
   'Hide': 'Скрыть',
+  'Terminal unavailable on this host': 'Терминал недоступен на этом хосте',
   'Terminal': 'Терминал',
   'Terminal input failed': 'Ошибка ввода в терминал',
   'Terminal attach failed': 'Не удалось прикрепить терминал',

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   ThreadTerminalManager,
   type TerminalNotification,
@@ -88,6 +88,33 @@ function createHarness(options: {
 }
 
 describe('ThreadTerminalManager edge cases', () => {
+  it('uses an available Linux shell without SHELL or zsh', () => {
+    vi.stubEnv('SHELL', undefined)
+    try {
+      for (const available of ['/bin/bash', '/bin/sh']) {
+        const spawn = vi.fn(() => new FakePty())
+        const manager = new ThreadTerminalManager({ spawn, platform: 'linux',
+          exists: path => path === '/repo' || path === available, ensureSpawnHelperExecutable: () => {} })
+        manager.attach({ threadId: 'test', cwd: '/repo' })
+        expect(spawn).toHaveBeenCalledWith(available, [], expect.objectContaining({ cwd: '/repo' }))
+        manager.dispose()
+      }
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('keeps shell output and reattachment scoped to the current thread', () => {
+    const { manager, ptys } = createHarness()
+    const first = manager.attach({ threadId: 'one', cwd: '/repo' })
+    ptys[0].emitData('first session')
+    expect(() => manager.attach({ threadId: 'two', cwd: '/repo', sessionId: first.id })).toThrow('another thread')
+    const second = manager.attach({ threadId: 'two', cwd: '/repo', newSession: true, sessionId: first.id })
+    expect(second.id).not.toBe(first.id)
+    expect(second.buffer).toBe('')
+    expect(manager.attach({ threadId: 'one', cwd: '/repo' }).buffer).toBe('first session')
+  })
+
   it('rejects missing thread ids before spawning', () => {
     const { manager, spawnCalls } = createHarness()
 

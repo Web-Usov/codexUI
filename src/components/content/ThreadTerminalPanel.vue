@@ -39,7 +39,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
@@ -47,12 +47,10 @@ import { useUiLanguage } from '../../composables/useUiLanguage'
 import {
   attachThreadTerminal,
   closeThreadTerminal,
-  getThreadTerminalQuickCommands,
   resizeThreadTerminal,
   sendThreadTerminalInput,
   subscribeCodexNotifications,
   type RpcNotification,
-  type ThreadTerminalQuickCommand,
 } from '../../api/codexGateway'
 
 const props = defineProps<{
@@ -61,7 +59,7 @@ const props = defineProps<{
 }>()
 
 type ThreadTerminalPanelExposed = {
-  runQuickCommand: (command: string, custom?: boolean) => Promise<void>
+  runQuickCommand: (command: string) => Promise<void>
 }
 
 const emit = defineEmits<{
@@ -80,6 +78,9 @@ let resizeObserver: ResizeObserver | null = null
 let unsubscribeNotifications: (() => void) | null = null
 let resizeFrame = 0
 let attachPromise: Promise<void> | null = null
+// The websocket can deliver the first prompt before the attach HTTP response.
+// Only keep output after the server's attached event (the snapshot boundary).
+let pendingOutput: { sessionId: string; data: string } | null = null
 const { t } = useUiLanguage()
 
 type TerminalTab = {
@@ -88,47 +89,12 @@ type TerminalTab = {
   status: 'connecting' | 'attached' | 'exited' | 'error'
 }
 
-type QuickCommand = {
-  label: string
-  value: string
-  custom?: boolean
-  usageCount: number
-  lastUsedAt: number
-  sourceIndex?: number
-}
-
-const QUICK_COMMAND_STORAGE_KEY = 'codex-web-local.terminal-quick-commands.v1'
 const TERMINAL_TABS_STORAGE_KEY = 'codex-web-local.terminal-tabs.v1'
-const MAX_VISIBLE_QUICK_COMMANDS = 5
-
-const storedQuickCommands = ref<QuickCommand[]>(loadStoredQuickCommands())
-const projectQuickCommands = ref<ThreadTerminalQuickCommand[]>([])
-
-const activeTab = computed(() => tabs.value.find((tab) => tab.id === activeSessionId.value) ?? null)
-const quickCommands = computed<QuickCommand[]>(() => {
-  const storedByValue = new Map(storedQuickCommands.value.map((command) => [command.value, command]))
-  const combined = [
-    ...projectQuickCommands.value.map((command, index) => ({
-      label: command.label,
-      value: command.value,
-      usageCount: 0,
-      lastUsedAt: 0,
-      ...(storedByValue.get(command.value) ?? {}),
-      custom: false,
-      sourceIndex: index,
-    })),
-    ...storedQuickCommands.value.filter((command) => command.custom === true),
-  ]
-  return combined
-    .sort(compareQuickCommands)
-    .slice(0, MAX_VISIBLE_QUICK_COMMANDS)
-})
 
 onMounted(() => {
   restoreSavedTabs()
   createTerminal()
   unsubscribeNotifications = subscribeCodexNotifications(handleNotification)
-  void refreshProjectQuickCommands()
   void attachToThread(false)
 })
 
@@ -150,7 +116,6 @@ watch(
   () => [props.threadId, props.cwd] as const,
   () => {
     restoreSavedTabs()
-    void refreshProjectQuickCommands()
     void attachToThread(false)
   },
 )
@@ -181,6 +146,16 @@ function createTerminal(): void {
   fitAddon = new FitAddon()
   terminal.loadAddon(fitAddon)
   terminal.open(terminalHostRef.value)
+  terminal.attachCustomKeyEventHandler(event => {
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key?.toLowerCase() === 'j') {
+      if (event.type === 'keydown') {
+        event.preventDefault()
+        emit('hide')
+      }
+      return false
+    }
+    return true
+  })
   terminal.onData((data) => {
     if (!activeSessionId.value) return
     void sendThreadTerminalInput(activeSessionId.value, data).catch((error: unknown) => {
@@ -217,6 +192,7 @@ async function doAttachToThread(newSession: boolean, targetSessionId = ''): Prom
   await nextTick()
   fitTerminal()
   try {
+    pendingOutput = null
     const session = await attachThreadTerminal({
       threadId: props.threadId,
       cwd: props.cwd,
@@ -225,6 +201,7 @@ async function doAttachToThread(newSession: boolean, targetSessionId = ''): Prom
       rows: terminal.rows,
       newSession,
     })
+    if (!terminal || session.threadId !== props.threadId) return
     upsertTab({
       id: session.id,
       shell: session.shell || 'terminal',
@@ -232,18 +209,26 @@ async function doAttachToThread(newSession: boolean, targetSessionId = ''): Prom
     })
     activeSessionId.value = session.id
     saveTabsState()
-    renderSessionBuffer(session.buffer)
+    renderSessionBuffer(session.buffer + takePendingOutput(session.id))
+    if (!window.matchMedia('(pointer: coarse)').matches) terminal.focus()
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : t('Terminal attach failed')
   }
 }
 
+function takePendingOutput(sessionId: string): string {
+  const output = pendingOutput?.sessionId === sessionId ? pendingOutput.data : ''
+  pendingOutput = null
+  return output
+}
+
 function handleNotification(notification: RpcNotification): void {
   const params = asRecord(notification.params)
   const notificationSessionId = readString(params?.sessionId)
-  if (!notificationSessionId || !terminal) return
+  if (!notificationSessionId || !terminal || params?.threadId !== props.threadId) return
 
   if (notification.method === 'terminal-attached') {
+    if (attachPromise) pendingOutput = { sessionId: notificationSessionId, data: '' }
     patchTab(notificationSessionId, {
       shell: readString(params?.shell) || undefined,
       status: 'attached',
@@ -258,6 +243,9 @@ function handleNotification(notification: RpcNotification): void {
     return
   }
   if (notification.method === 'terminal-data') {
+    if (attachPromise && pendingOutput?.sessionId === notificationSessionId) {
+      pendingOutput.data = (pendingOutput.data + readString(params?.data)).slice(-16 * 1024)
+    }
     if (notificationSessionId !== activeSessionId.value) return
     terminal.write(readString(params?.data) || '')
     return
@@ -371,7 +359,7 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>): void {
 
 function renderSessionBuffer(buffer: string): void {
   if (!terminal) return
-  terminal.clear()
+  terminal.reset()
   if (buffer) {
     terminal.write(buffer)
   }
@@ -456,31 +444,15 @@ function normalizeQuickCommandValue(value: string): string {
   return value.trim().replace(/\s+/g, ' ')
 }
 
-async function refreshProjectQuickCommands(): Promise<void> {
-  const cwd = props.cwd.trim()
-  if (!cwd) {
-    projectQuickCommands.value = []
-    return
-  }
-  try {
-    projectQuickCommands.value = await getThreadTerminalQuickCommands(cwd)
-  } catch {
-    projectQuickCommands.value = []
-  }
-}
-
-async function runQuickCommand(command: string, custom = false): Promise<void> {
+async function runQuickCommand(command: string): Promise<void> {
   const value = normalizeQuickCommandValue(command)
   if (!value) return
   await waitForTerminalReady()
-  if (!activeSessionId.value) {
-    await attachToThread(false)
-  }
-  if (!activeSessionId.value) {
+  if (attachPromise) await attachPromise
+  if (!terminal || errorMessage.value || !activeSessionId.value) {
     throw new Error('Terminal is not connected')
   }
   terminal?.focus()
-  recordQuickCommandUse(value, custom)
   try {
     await sendThreadTerminalInput(activeSessionId.value, `${value}\r`)
   } catch (error) {
@@ -500,92 +472,6 @@ async function waitForTerminalReady(): Promise<void> {
 defineExpose<ThreadTerminalPanelExposed>({
   runQuickCommand,
 })
-
-function recordQuickCommandUse(value: string, custom: boolean): void {
-  const normalized = normalizeQuickCommandValue(value)
-  if (!normalized) return
-  const existing = storedQuickCommands.value.find((command) => command.value === normalized)
-  const projectCommandIndex = projectQuickCommands.value.findIndex((command) => command.value === normalized)
-  const projectCommand = projectCommandIndex >= 0 ? projectQuickCommands.value[projectCommandIndex] : null
-  const nextCommand: QuickCommand = {
-    label: existing?.label || projectCommand?.label || normalized,
-    value: normalized,
-    custom: existing?.custom === true || (!projectCommand && custom),
-    usageCount: (existing?.usageCount ?? 0) + 1,
-    lastUsedAt: Date.now(),
-    sourceIndex: projectCommandIndex >= 0 ? projectCommandIndex : undefined,
-  }
-  const next = [
-    ...storedQuickCommands.value.filter((command) => command.value !== normalized),
-    nextCommand,
-  ]
-  storedQuickCommands.value = next
-  saveStoredQuickCommands(next)
-}
-
-function compareQuickCommands(first: QuickCommand, second: QuickCommand): number {
-  if (second.usageCount !== first.usageCount) return second.usageCount - first.usageCount
-  if (second.lastUsedAt !== first.lastUsedAt) return second.lastUsedAt - first.lastUsedAt
-  const firstSource = typeof first.sourceIndex === 'number' ? first.sourceIndex : Number.MAX_SAFE_INTEGER
-  const secondSource = typeof second.sourceIndex === 'number' ? second.sourceIndex : Number.MAX_SAFE_INTEGER
-  return firstSource - secondSource
-}
-
-function loadStoredQuickCommands(): QuickCommand[] {
-  if (typeof window === 'undefined') return []
-  try {
-    const raw = window.localStorage.getItem(QUICK_COMMAND_STORAGE_KEY)
-    if (!raw) return []
-    const parsed = JSON.parse(raw) as unknown
-    if (!Array.isArray(parsed)) return []
-    const seen = new Set<string>()
-    const commands: QuickCommand[] = []
-    for (const row of parsed) {
-      const record = asRecord(row)
-      const value = normalizeQuickCommandValue(readString(record?.value))
-      if (!value) continue
-      if (seen.has(value)) continue
-      seen.add(value)
-      commands.push({
-        label: readString(record?.label) || value,
-        value,
-        custom: record?.custom !== false,
-        usageCount: readPositiveInteger(record?.usageCount),
-        lastUsedAt: readPositiveInteger(record?.lastUsedAt),
-      })
-    }
-    return commands
-  } catch {
-    return []
-  }
-}
-
-function saveStoredQuickCommands(commands: QuickCommand[]): void {
-  if (typeof window === 'undefined') return
-  window.localStorage.setItem(
-    QUICK_COMMAND_STORAGE_KEY,
-    JSON.stringify(commands.map((command) => ({
-      label: command.label,
-      value: command.value,
-      custom: command.custom === true,
-      usageCount: command.usageCount,
-      lastUsedAt: command.lastUsedAt,
-    }))),
-  )
-}
-
-function readPositiveInteger(value: unknown): number {
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return Math.max(0, Math.trunc(value))
-  }
-  if (typeof value === 'string') {
-    const parsed = Number(value)
-    if (Number.isFinite(parsed)) {
-      return Math.max(0, Math.trunc(parsed))
-    }
-  }
-  return 0
-}
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
