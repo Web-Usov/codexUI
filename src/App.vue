@@ -230,6 +230,26 @@
                 <span class="sidebar-settings-label">{{ t('When busy, send as') }}</span>
                 <span class="sidebar-settings-value">{{ inProgressSendMode === 'steer' ? t('Steer') : t('Queue') }}</span>
               </button>
+              <button
+                class="sidebar-settings-row" type="button" role="switch"
+                :aria-checked="notificationsEnabled" :disabled="!!notificationUnavailable || requestingPermission"
+                :title="notificationUnavailable || t('Notify when another chat needs attention or a reply is ready in the background.')"
+                @click="toggleNotifications"
+              >
+                <span class="sidebar-settings-label">
+                  {{ t('Browser notifications') }}
+                  <small v-if="notificationUnavailable" class="block text-left">{{ notificationUnavailable }}</small>
+                </span>
+                <span class="sidebar-settings-toggle" :class="{ 'is-on': notificationsEnabled }" />
+              </button>
+              <button
+                v-if="notificationsEnabled" class="sidebar-settings-row" type="button" role="switch"
+                :aria-checked="notificationSound" :title="t('Use the system notification sound if available.')"
+                @click="toggleSound"
+              >
+                <span class="sidebar-settings-label">{{ t('Notification sound') }}</span>
+                <span class="sidebar-settings-toggle" :class="{ 'is-on': notificationSound }" />
+              </button>
               <button class="sidebar-settings-row" type="button" :title="SETTINGS_HELP.appearance" @click="cycleDarkMode">
                 <span class="sidebar-settings-label">{{ t('Appearance') }}</span>
                 <span class="sidebar-settings-value">{{ darkMode === 'system' ? t('System') : darkMode === 'dark' ? t('Dark') : t('Light') }}</span>
@@ -1218,6 +1238,7 @@ import IconTablerTarget from './components/icons/IconTablerTarget.vue'
 import IconTablerSettings from './components/icons/IconTablerSettings.vue'
 import IconTablerTerminal from './components/icons/IconTablerTerminal.vue'
 import IconTablerX from './components/icons/IconTablerX.vue'
+import { useThreadNotifications } from './composables/useThreadNotifications'
 import { useDesktopState } from './composables/useDesktopState'
 import { useMobile } from './composables/useMobile'
 import { useUiLanguage } from './composables/useUiLanguage'
@@ -1443,6 +1464,11 @@ const WHISPER_LANGUAGES: Record<string, string> = {
 }
 
 const {
+  enabled: notificationsEnabled, sound: notificationSound, unavailable: notificationUnavailable,
+  requesting: requestingPermission, toggle: toggleNotifications, toggleSound, notify,
+} = useThreadNotifications((id) => route.name === 'thread' && routeThreadId.value === id, onSelectThread)
+
+const {
   projectGroups,
   projectDisplayNameById,
   selectedThread,
@@ -1507,7 +1533,7 @@ const {
   stopPolling,
   primeSelectedThread,
   rollbackSelectedThread,
-} = useDesktopState()
+} = useDesktopState(notify)
 
 const route = useRoute()
 const router = useRouter()
