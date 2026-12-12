@@ -72,3 +72,7 @@ Use disposable running threads and a transport stub that can independently delay
 
 #### Rollback/Cleanup
 Disable transport overrides, discard recovery copies, clear drafts and remove disposable queue entries.
+
+### Queue controls on narrow screens
+
+Open a disposable chat with a pending message at 375×812 and 768×1024 in light and dark themes. Check that the preview, drag handle and actions remain legible without horizontal scrolling and that the queue matches the composer background. Remove the test message and restore the original theme.
