@@ -6586,11 +6586,13 @@ export class BackendQueueProcessor {
       if (!next) return
       try {
         await this.startQueuedTurn(next)
-        if (await this.hasQueuedTurns(threadId)) {
-          this.scheduleThreadQueueDrain(threadId)
-        }
       } catch {
         await this.restoreQueuedTurn(next)
+        this.scheduleThreadQueueDrain(threadId)
+        return
+      }
+      // A failed tail read must never requeue a turn the app server has accepted.
+      if (await this.hasQueuedTurns(threadId)) {
         this.scheduleThreadQueueDrain(threadId)
       }
     } catch {
