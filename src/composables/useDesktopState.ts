@@ -5,6 +5,7 @@ import { computed, ref } from 'vue'
 import { normalizeReasoningEffort, resolveReasoningEffort, reasoningEffortsForModel } from '../utils/reasoningEffort'
 import { makeThreadTitle } from '../utils/threadTitle'
 import { t } from './useUiLanguage'
+import { composerRecovery } from '../components/content/composerRecovery'
 import {
 
   archiveThread,
@@ -4318,7 +4319,8 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
       if (session !== queueSession) return false
       try {
         await setThreadQueueState(normalizeQueueStateForPersistence(next))
-        return session === queueSession
+        // An acknowledged write stays acknowledged across polling restarts.
+        return true
       } catch {
         if (session === queueSession) {
           queuedMessagesByThreadId.value = previous
@@ -5270,17 +5272,16 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
         }
       }
 
-      if (startedTurnId) {
-        activeTurnIdByThreadId.value = {
-          ...activeTurnIdByThreadId.value,
-          [threadId]: startedTurnId,
-        }
-        maybeUnblockInterruptForActiveTurn(threadId, startedTurnId)
+      if (!startedTurnId) throw new Error(t('Delivery unconfirmed'))
+      activeTurnIdByThreadId.value = {
+        ...activeTurnIdByThreadId.value,
+        [threadId]: startedTurnId,
       }
+      maybeUnblockInterruptForActiveTurn(threadId, startedTurnId)
 
+      // An acknowledged turn does not need to wait for a separate history read.
       pendingThreadMessageRefresh.add(threadId)
-      await syncFromNotifications()
-      scheduleDelayedTurnSync(threadId)
+      void syncFromNotifications().then(() => scheduleDelayedTurnSync(threadId))
     } catch (unknownError) {
       throw unknownError
     }
@@ -5703,14 +5704,14 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
     return queuedMessagesByThreadId.value[threadId] ?? []
   })
 
-  function removeQueuedMessage(messageId: string): void {
+  async function removeQueuedMessage(messageId: string): Promise<boolean> {
     const threadId = selectedThreadId.value
-    if (!threadId) return
+    if (!threadId) return false
     const queue = queuedMessagesByThreadId.value[threadId]
-    if (!queue) return
+    if (!queue) return false
     const next = queue.filter((m) => m.id !== messageId)
-    if (next.length === queue.length) return
-    void persistQueueState(next.length > 0
+    if (next.length === queue.length) return false
+    return persistQueueState(next.length > 0
       ? { ...queuedMessagesByThreadId.value, [threadId]: next }
       : omitKey(queuedMessagesByThreadId.value, threadId))
   }
@@ -5731,18 +5732,40 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
     void persistQueueState({ ...queuedMessagesByThreadId.value, [threadId]: next })
   }
 
-  function steerQueuedMessage(messageId: string): void {
+  async function takeQueuedMessage(
+    messageId: string,
+    consume: (message: QueuedMessage, index: number) => boolean | Promise<boolean>,
+  ): Promise<void> {
+    const session = queueSession
     const threadId = selectedThreadId.value
-    if (!threadId) return
     const queue = queuedMessagesByThreadId.value[threadId]
-    if (!queue) return
-    const msg = queue.find((m) => m.id === messageId)
-    if (!msg) return
-    removeQueuedMessage(messageId)
-    if (msg.model) setSelectedModelIdForThread(threadId, msg.model)
-    if (msg.effort) setSelectedReasoningEffortForThread(threadId, msg.effort)
-    setSelectedCollaborationMode(msg.collaborationMode)
-    void sendMessageToSelectedThread(msg.text, msg.imageUrls, msg.skills, 'steer', msg.fileAttachments)
+    const index = queue?.findIndex(row => row.id === messageId) ?? -1
+    if (index < 0) return
+    const message = queue[index]
+    const { text, imageUrls, fileAttachments, skills } = message
+    const receipt = composerRecovery.begin(threadId, { text, imageUrls, fileAttachments, skills })
+    if (!await removeQueuedMessage(messageId)) {
+      // The queue still owns this message. Do not send or edit a second copy.
+      receipt.complete(true)
+      return
+    }
+    let accepted = false
+    try {
+      if (session !== queueSession || selectedThreadId.value !== threadId) return
+      accepted = await consume(message, index)
+    } finally {
+      // Navigation, new input or a rejected steer must leave a recoverable draft.
+      receipt.complete(accepted)
+    }
+  }
+
+  function steerQueuedMessage(messageId: string): Promise<void> {
+    return takeQueuedMessage(messageId, msg => {
+      if (msg.model) setSelectedModelIdForThread(selectedThreadId.value, msg.model)
+      if (msg.effort) setSelectedReasoningEffortForThread(selectedThreadId.value, msg.effort)
+      setSelectedCollaborationMode(msg.collaborationMode)
+      return sendMessageToSelectedThread(msg.text, msg.imageUrls, msg.skills, 'steer', msg.fileAttachments)
+    })
   }
 
   function primeSelectedThread(threadId: string, options: { persist?: boolean } = {}): void {
@@ -5801,6 +5824,7 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
     interruptSelectedThreadTurn,
     selectedThreadQueuedMessages,
     removeQueuedMessage,
+    takeQueuedMessage,
     reorderQueuedMessage,
     steerQueuedMessage,
     setSelectedCollaborationMode,

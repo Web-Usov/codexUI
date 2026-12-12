@@ -5,6 +5,7 @@ export type UiLanguage = 'en' | 'zh-CN' | 'ru'
 const UI_LANGUAGE_STORAGE_KEY = 'codex-web-local.ui-language.v1'
 
 const zhCN: Record<string, string> = {
+  'Clear the input before editing a queued message.': '请先清空输入框，再编辑排队消息。',
   'Attachments': '附件',
   'Clear the input before restoring.': '请先清空输入框。',
   'Discard copy': '删除副本',
@@ -461,6 +462,7 @@ const zhCN: Record<string, string> = {
 }
 
 const ru: Record<string, string> = {
+  'Clear the input before editing a queued message.': 'Чтобы изменить сообщение в очереди, освободите поле ввода.',
   'Attachments': 'Вложения',
   'Clear the input before restoring.': 'Чтобы восстановить сообщение, освободите поле ввода.',
   'Discard copy': 'Удалить копию',

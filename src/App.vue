@@ -1538,6 +1538,7 @@ const {
   interruptSelectedThreadTurn,
   selectedThreadQueuedMessages,
   removeQueuedMessage,
+  takeQueuedMessage,
   reorderQueuedMessage,
   steerQueuedMessage,
   setSelectedCollaborationMode,
@@ -3572,30 +3573,20 @@ async function onSubmitThreadMessage(payload: SubmitPayload, receipt: Submission
   }
 }
 
-function onEditQueuedMessage(messageId: string): void {
-  const queueIndex = selectedThreadQueuedMessages.value.findIndex((item) => item.id === messageId)
-  const message = queueIndex >= 0 ? selectedThreadQueuedMessages.value[queueIndex] : undefined
+async function onEditQueuedMessage(messageId: string): Promise<void> {
   const composer = threadComposerRef.value
-  if (!message || !composer) return
-
+  if (!composer) return
   if (composer.hasUnsavedDraft()) {
-    const shouldReplace = window.confirm('Replace the current draft with this queued message for editing?')
-    if (!shouldReplace) return
+    window.alert(t('Clear the input before editing a queued message.'))
+    return
   }
-
-  editingQueuedMessageState.value = selectedThreadId.value
-    ? { threadId: selectedThreadId.value, queueIndex }
-    : null
-  const payload: ComposerDraftPayload = {
-    text: message.text,
-    imageUrls: [...message.imageUrls],
-    fileAttachments: message.fileAttachments.map((attachment) => ({ ...attachment })),
-    skills: message.skills.map((skill) => ({ ...skill })),
-  }
-  composer.hydrateDraft(payload)
-  removeQueuedMessage(messageId)
+  await takeQueuedMessage(messageId, (message, queueIndex) => {
+    if (threadComposerRef.value !== composer || composer.hasUnsavedDraft()) return false
+    composer.hydrateDraft(message)
+    editingQueuedMessageState.value = { threadId: selectedThreadId.value, queueIndex }
+    return true
+  })
 }
-
 
 function scheduleMobileConversationJumpToLatest(): void {
   if (!isMobile.value || isHomeRoute.value) return

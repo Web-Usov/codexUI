@@ -60,6 +60,20 @@ describe('composer submission recovery', () => {
     expect(createComposerRecovery().unconfirmed('existing')).toEqual([])
   })
 
+  it('retries a move if storage has room for only one copy', () => {
+    const setItem = window.sessionStorage.setItem
+    const write = vi.fn(setItem).mockImplementationOnce(setItem).mockImplementationOnce(() => {
+      throw new Error('QuotaExceededError')
+    })
+    window.sessionStorage.setItem = write
+    const receipt = createComposerRecovery().begin('__new-thread__', draft)
+    receipt.moveToThread('created')
+    receipt.complete(false)
+    expect(write).toHaveBeenCalledTimes(3)
+    expect(createComposerRecovery().unconfirmed('created')[0].draft).toEqual(draft)
+    expect(createComposerRecovery().unconfirmed('__new-thread__')).toEqual([])
+  })
+
   it('keeps a failed draft in memory with storage disabled', () => {
     vi.stubGlobal('window', {})
     const recovery = createComposerRecovery()

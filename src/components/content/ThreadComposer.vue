@@ -2012,7 +2012,7 @@ onMounted(() => {
 defineExpose<ThreadComposerExposed>({
   hydrateDraft,
   appendTextToDraft,
-  hasUnsavedDraft: () => hasUnsavedDraft.value,
+  hasUnsavedDraft: () => !canRestore.value,
 })
 
 onBeforeUnmount(() => {

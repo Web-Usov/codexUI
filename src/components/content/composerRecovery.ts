@@ -41,14 +41,16 @@ export function createComposerRecovery() {
     }
   }
 
-  function save(threadId: string, next: Entry[]): void {
+  function save(threadId: string, next: Entry[]): boolean {
     if (next.length) entries.set(threadId, next)
     else entries.delete(threadId)
     try {
       if (next.length) window.sessionStorage.setItem(key(threadId), JSON.stringify(next.map(row => row.draft)))
       else window.sessionStorage.removeItem(key(threadId))
+      return true
     } catch {
       // Retain the in-memory copy if storage is unavailable or full.
+      return false
     }
   }
 
@@ -62,8 +64,11 @@ export function createComposerRecovery() {
     return {
       moveToThread(newId) {
         if (!entry.pending || threadId === newId) return
-        save(newId, [...read(newId), entry])
+        const next = [...read(newId), entry]
+        const saved = save(newId, next)
         remove(threadId, entry)
+        // The temporary second copy may have exceeded the tab's storage quota.
+        if (!saved) save(newId, next)
         threadId = newId
       },
       complete(accepted) {

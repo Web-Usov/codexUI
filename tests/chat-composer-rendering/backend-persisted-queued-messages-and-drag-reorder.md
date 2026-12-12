@@ -51,3 +51,24 @@ Use disposable test chats with long running turns, one outside the first page of
 
 #### Rollback/Cleanup
 Disable request blocking and throttling. Delete remaining test messages from both queues before the active turns finish, or allow the test queues to drain.
+
+### Confirm removal before editing or steering a queued message
+
+#### Prerequisites/Setup
+Use disposable running threads and a transport stub that can independently delay or reject queue PUT and `turn/start`. Include an attachment in the queued message.
+
+#### Steps
+1. Reject the queue PUT, click Edit, then repeat with Steer.
+2. Allow the PUT but delay it. Click Edit and type a new draft before the response arrives.
+3. Repeat with Steer and switch to another thread before the response arrives.
+4. Allow the PUT and return a `turn/start` result without a turn ID.
+5. Return a valid turn ID while blocking the subsequent history read. Refresh the page.
+6. Repeat in both themes.
+
+#### Expected results
+- Failed PUT leaves the original message in the queue. No steer RPC or duplicate editor copy appears.
+- A successful removal followed by navigation, newer input or an unconfirmed turn leaves a recoverable copy only in the original thread. Restore requires a free input field.
+- A confirmed turn clears its recovery copy even when the history read stalls.
+
+#### Rollback/Cleanup
+Disable transport overrides, discard recovery copies, clear drafts and remove disposable queue entries.

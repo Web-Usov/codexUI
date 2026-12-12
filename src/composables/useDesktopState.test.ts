@@ -1,3 +1,4 @@
+import { composerRecovery } from '../components/content/composerRecovery'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   buildWorkspaceRootsProjectOrderState,
@@ -1557,6 +1558,88 @@ describe('backend-owned message queues', () => {
     gatewayMocks.getThreadDetail.mockResolvedValue({
       messages: [], inProgress: true, activeTurnId: 'running', turnIndexByTurnId: {}, hasMoreOlder: false,
     })
+  })
+
+  it('keeps queue ownership after a failed delete for both edit and steer', async () => {
+    const message = row('owned')
+    gatewayMocks.getThreadQueueState.mockResolvedValueOnce({ chat: [message] })
+    gatewayMocks.setThreadQueueState.mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline'))
+    const state = useDesktopState()
+    state.primeSelectedThread('chat')
+    await state.refreshAll(refresh)
+    const edit = vi.fn(() => true)
+    await state.takeQueuedMessage('owned', edit)
+    await state.steerQueuedMessage('owned')
+    expect(edit).not.toHaveBeenCalled()
+    expect(gatewayMocks.startThreadTurn).not.toHaveBeenCalled()
+    expect(state.selectedThreadQueuedMessages.value).toEqual([message])
+    expect(composerRecovery.unconfirmed('chat')).toEqual([])
+  })
+
+  it('recovers the dequeued message manually if navigation interrupts a delayed delete', async () => {
+    gatewayMocks.getThreadQueueState.mockResolvedValueOnce({ chat: [row('moving')] })
+    let saved!: () => void
+    gatewayMocks.setThreadQueueState.mockReturnValueOnce(new Promise<void>(resolve => { saved = resolve }))
+    const state = useDesktopState()
+    state.primeSelectedThread('chat')
+    await state.refreshAll(refresh)
+    const sending = state.steerQueuedMessage('moving')
+    state.primeSelectedThread('another')
+    saved()
+    await sending
+    expect(gatewayMocks.startThreadTurn).not.toHaveBeenCalled()
+    expect(composerRecovery.unconfirmed('another')).toEqual([])
+    const [copy] = composerRecovery.unconfirmed('chat')
+    expect(copy.draft.text).toBe('moving')
+    composerRecovery.remove('chat', copy)
+  })
+
+  it('recovers an unacknowledged steer with the original attachments', async () => {
+    const message = { ...row('image'), imageUrls: ['/file.png'] }
+    gatewayMocks.getThreadQueueState.mockResolvedValueOnce({ chat: [message] })
+    gatewayMocks.resumeThread.mockResolvedValue({ messages: [], model: 'gpt-6.1-sol', modelProvider: 'openai' })
+    gatewayMocks.startThreadTurn.mockResolvedValueOnce('')
+    const state = useDesktopState()
+    state.primeSelectedThread('chat')
+    await state.refreshAll(refresh)
+    await state.steerQueuedMessage('image')
+    expect(gatewayMocks.startThreadTurn).toHaveBeenCalledTimes(1)
+    expect(state.selectedThreadQueuedMessages.value).toEqual([])
+    const [copy] = composerRecovery.unconfirmed('chat')
+    expect(copy.draft.imageUrls).toEqual(['/file.png'])
+    composerRecovery.remove('chat', copy)
+  })
+
+  it('does not turn a confirmed write into a failed send after polling restarts', async () => {
+    let saved!: () => void
+    gatewayMocks.setThreadQueueState.mockReturnValueOnce(new Promise<void>(resolve => { saved = resolve }))
+    const state = useDesktopState()
+    state.primeSelectedThread('chat')
+    await state.refreshAll()
+    const result = state.sendMessageToSelectedThread('queued', [], [], 'queue')
+    await vi.waitFor(() => expect(gatewayMocks.setThreadQueueState).toHaveBeenCalledTimes(1))
+    state.stopPolling()
+    saved()
+    expect(await result).toBe(true)
+    expect(state.selectedThreadQueuedMessages.value).toEqual([])
+  })
+
+  it('acknowledges turn/start without blocking on the history read', async () => {
+    const state = useDesktopState()
+    state.primeSelectedThread('chat')
+    gatewayMocks.resumeThread.mockResolvedValue({ messages: [], model: 'gpt-6.1-sol', modelProvider: 'openai' })
+    gatewayMocks.startThreadTurn.mockResolvedValueOnce('accepted')
+    let finish!: (data: unknown) => void
+    gatewayMocks.getThreadDetail.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const accepted = vi.fn()
+    const result = state.sendMessageToSelectedThread('send').then(accepted)
+    try {
+      await vi.waitFor(() => expect(accepted).toHaveBeenCalledWith(true))
+      expect(gatewayMocks.getThreadDetail).toHaveBeenCalledTimes(1)
+    } finally {
+      finish({ messages: [], turnIndexByTurnId: {}, hasMoreOlder: false })
+      await result
+    }
   })
 
   it('resets the local cache on restart and ignores an earlier account response', async () => {
