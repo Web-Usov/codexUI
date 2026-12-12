@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { clearThreadGoal, getAvailableModelIds, getThreadDetail, getThreadGoal, resumeThread, setThreadGoal, startThreadTurn } from './codexGateway'
+import { clearThreadGoal, getAvailableModelIds, getCurrentModelConfig, getThreadQueueState, setThreadQueueState, getThreadDetail, getThreadGoal, resumeThread, setThreadGoal, startThreadTurn } from './codexGateway'
 
 function mockRpcFetch(): { requests: Array<{ method: string, params: Record<string, unknown> }> } {
   const requests: Array<{ method: string, params: Record<string, unknown> }> = []
@@ -43,6 +43,28 @@ describe('startThreadTurn collaboration mode payloads', () => {
     expect(requests[1].params.effort).toBe('xhigh')
     expect((requests[0].params.collaborationMode as { settings: { reasoning_effort: string } }).settings.reasoning_effort).toBe('high')
     expect((requests[1].params.collaborationMode as { settings: { reasoning_effort: string } }).settings.reasoning_effort).toBe('xhigh')
+  })
+
+  it('preserves new efforts across config, resume, queue persistence and a plan turn', async () => {
+    const model = 'gpt-6.3-astra'
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ result: { config: { model, model_reasoning_effort: 'max' } } }))
+      .mockResolvedValueOnce(Response.json({ result: { model, reasoningEffort: 'ultra', thread: { turns: [] } } }))
+      .mockResolvedValueOnce(Response.json({ data: { t: [{ id: 'item', model, effort: 'persistent' }] } }))
+      .mockResolvedValueOnce(Response.json({ ok: true }))
+      .mockResolvedValueOnce(Response.json({ result: { turn: { id: 'turn' } } }))
+    vi.stubGlobal('fetch', fetch)
+
+    expect((await getCurrentModelConfig()).reasoningEffort).toBe('max')
+    expect((await resumeThread('thread-ultra')).reasoningEffort).toBe('ultra')
+    const queue = await getThreadQueueState()
+    await setThreadQueueState(queue)
+    expect(JSON.parse(fetch.mock.calls[3][1].body).t[0].effort).toBe('persistent')
+    await startThreadTurn('t', 'plan', [], model, 'persistent', [], [], 'plan')
+    expect(JSON.parse(fetch.mock.calls[4][1].body).params).toMatchObject({
+      model, effort: 'persistent', collaborationMode: { mode: 'plan', settings: { reasoning_effort: 'persistent' } },
+    })
+    expect(fetch).toHaveBeenCalledTimes(5)
   })
 
   it('sends default collaboration mode explicitly after a plan turn', async () => {
@@ -136,7 +158,14 @@ describe('getAvailableModelIds', () => {
             { reasoningEffort: 'medium', description: '' },
             { reasoningEffort: 'high', description: '' },
             { reasoningEffort: 'xhigh', description: '' },
-            { reasoningEffort: 'ultra', description: '' },
+            { reasoningEffort: 'max' },
+            { reasoningEffort: 'ultra' },
+            { reasoningEffort: 'persistent' },
+            { reasoningEffort: 'future-2' },
+            { reasoningEffort: ' ultra ' },
+            { reasoningEffort: 'invalid id' },
+            { reasoningEffort: '' },
+            null,
           ],
         }],
       },
@@ -146,7 +175,7 @@ describe('getAvailableModelIds', () => {
     expect(onReasoningMetadata).toHaveBeenCalledWith([{
       id: 'gpt-6.1-sol',
       defaultReasoningEffort: 'medium',
-      supportedReasoningEfforts: ['medium', 'high', 'xhigh'],
+      supportedReasoningEfforts: ['medium', 'high', 'xhigh', 'max', 'ultra', 'persistent', 'future-2'],
     }])
   })
 

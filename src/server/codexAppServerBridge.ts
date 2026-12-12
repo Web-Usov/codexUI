@@ -14,6 +14,7 @@ import { writeFile } from 'node:fs/promises'
 import { handleAccountRoutes } from './accountRoutes.js'
 import { buildAppServerArgs } from './appServerRuntimeConfig.js'
 import { callRpcWithRateLimitDecodeRecovery } from './rateLimitDecodeRecovery.js'
+import { normalizeReasoningEffort } from '../utils/reasoningEffort.js'
 import { makeThreadTitle } from '../utils/threadTitle.js'
 import { createJsonRpcLineReader } from './jsonRpcLineReader.js'
 import { handleReviewRoutes } from './reviewGit.js'
@@ -5249,13 +5250,6 @@ async function appendThreadQueuedMessage(threadId: string, message: StoredQueued
   }))
 }
 
-function normalizeReasoningEffort(value: unknown): ReasoningEffort | '' {
-  const allowed: ReasoningEffort[] = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh']
-  return typeof value === 'string' && allowed.includes(value as ReasoningEffort)
-    ? (value as ReasoningEffort)
-    : ''
-}
-
 function normalizeCollaborationModeReasoningEffort(value: ReasoningEffort | '' | null | undefined): ReasoningEffort | null {
   return value && value.length > 0 ? value : null
 }
@@ -6741,11 +6735,13 @@ export class BackendQueueProcessor {
     if (turn.message.effort) params.effort = turn.message.effort
 
     try {
-      const settings = await this.resolveCollaborationModeSettings(turn.message.collaborationMode)
+      const settings = turn.message.model
+        ? { model: turn.message.model, reasoningEffort: turn.message.effort || null }
+        : await this.resolveCollaborationModeSettings(turn.message.collaborationMode)
       params.collaborationMode = {
         mode: turn.message.collaborationMode,
         settings: {
-          model: turn.message.model || settings.model,
+          model: settings.model,
           reasoning_effort: turn.message.effort || settings.reasoningEffort,
           developer_instructions: null,
         },

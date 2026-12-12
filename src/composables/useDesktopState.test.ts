@@ -496,6 +496,105 @@ describe('thinking effort preferences', () => {
     expect(state.selectedReasoningEffort.value).toBe('low')
   })
 
+  it('restores a catalog effort across model and provider switches and browser reload', async () => {
+    installTestWindow()
+    const model = 'astra'
+    const catalog = [
+      { id: model, defaultReasoningEffort: 'medium', supportedReasoningEfforts: ['medium', 'ultra', 'persistent'] },
+      { id: 'limited', defaultReasoningEffort: 'low', supportedReasoningEfforts: ['low', 'medium'] },
+    ]
+    let providerId = 'openai'
+    gatewayMocks.getSkillsList.mockResolvedValue([])
+    gatewayMocks.getCurrentModelConfig.mockImplementation(async () => ({
+      model, providerId, reasoningEffort: 'ultra', speedMode: 'standard',
+    }))
+    gatewayMocks.getAvailableModelIds.mockImplementation(async (options: { onReasoningMetadata: (models: unknown[]) => void }) => {
+      options.onReasoningMetadata(providerId === 'openai' ? catalog : [])
+      return [model, 'limited', 'unknown']
+    })
+
+    const state = useDesktopState()
+    await state.selectThread('')
+    expect(state.selectedReasoningEffort.value).toBe('ultra')
+    state.setSelectedReasoningEffort('persistent')
+    state.setSelectedModelIdForThread('__new-thread__', 'limited')
+    expect(state.selectedReasoningEffort.value).toBe('low')
+    state.setSelectedReasoningEffort('ultra')
+    expect(state.selectedReasoningEffort.value).toBe('low')
+    state.setSelectedModelId('unknown')
+    expect(state.selectedReasoningEffort.value).toBe('medium')
+    state.setSelectedModelId(model)
+    expect(state.selectedReasoningEffort.value).toBe('persistent')
+    providerId = 'openrouter'
+    await state.selectThread('')
+    expect(state.availableModelReasoningMetadata.value).toEqual([])
+    expect(state.selectedReasoningEffort.value).toBe('medium')
+    state.setSelectedReasoningEffort('high')
+
+    providerId = 'openai'
+    const reopened = useDesktopState()
+    await reopened.selectThread('')
+    expect(reopened.selectedReasoningEffort.value).toBe('persistent')
+    expect(gatewayMocks.getAvailableModelIds).toHaveBeenCalledTimes(3)
+  })
+
+  it('honors resumed effort, queues the selected effort and restores the local choice after reload', async () => {
+    installTestWindow()
+    const model = 'astra'
+    gatewayMocks.getSkillsList.mockResolvedValue([])
+    gatewayMocks.getCurrentModelConfig.mockResolvedValue({
+      model, providerId: 'openai', reasoningEffort: 'medium', speedMode: 'standard',
+    })
+    gatewayMocks.getAvailableModelIds.mockImplementation(async (options: { onReasoningMetadata: (models: unknown[]) => void }) => {
+      options.onReasoningMetadata([{
+        id: model, defaultReasoningEffort: 'medium', supportedReasoningEfforts: ['medium', 'ultra', 'persistent'],
+      }])
+      return [model]
+    })
+    gatewayMocks.resumeThread.mockResolvedValue({
+      model, modelProvider: 'openai', reasoningEffort: 'ultra', messages: [], inProgress: true,
+      activeTurnId: 'turn-1', turnIndexByTurnId: {}, hasMoreOlder: false,
+    })
+    const state = useDesktopState()
+    await state.selectThread('existing-thread')
+    expect(state.selectedReasoningEffort.value).toBe('ultra')
+    state.setSelectedReasoningEffort('persistent')
+    await state.sendMessageToSelectedThread('later', [], [], 'queue')
+    expect(state.selectedThreadQueuedMessages.value[0]).toMatchObject({ model, effort: 'persistent' })
+    const reopened = useDesktopState()
+    await reopened.selectThread('existing-thread')
+    expect(reopened.selectedReasoningEffort.value).toBe('persistent')
+  })
+
+  it('does not forward unsupported effort levels to a fallback model', async () => {
+    installTestWindow()
+    const model = 'astra'
+    const fallback = 'gpt-5.4-mini'
+    gatewayMocks.getSkillsList.mockResolvedValue([])
+    gatewayMocks.getCurrentModelConfig.mockResolvedValue({
+      model, providerId: 'openai', reasoningEffort: 'max', speedMode: 'standard',
+    })
+    gatewayMocks.getAvailableModelIds.mockImplementation(async (options: { onReasoningMetadata: (models: unknown[]) => void }) => {
+      options.onReasoningMetadata([
+        { id: model, defaultReasoningEffort: 'medium', supportedReasoningEfforts: ['medium', 'max'] },
+        { id: fallback, defaultReasoningEffort: 'low', supportedReasoningEfforts: ['low', 'medium'] },
+      ])
+      return [model, fallback]
+    })
+    gatewayMocks.resumeThread.mockResolvedValue({
+      model, modelProvider: 'openai', messages: [], inProgress: false,
+      activeTurnId: '', turnIndexByTurnId: {}, hasMoreOlder: false,
+    })
+    gatewayMocks.startThreadTurn.mockRejectedValueOnce(new Error('Model is not supported')).mockResolvedValueOnce('turn')
+    const state = useDesktopState()
+    await state.selectThread('fallback-thread')
+    await state.sendMessageToSelectedThread('try fallback')
+    expect(gatewayMocks.startThreadTurn.mock.calls.map(args => args.slice(3, 5))).toEqual([
+      [model, 'max'], [fallback, 'low'],
+    ])
+    expect(state.selectedReasoningEffort.value).toBe('low')
+  })
+
   it('captures model and Extra High when adding a message to a running thread queue', async () => {
     installTestWindow()
     gatewayMocks.getPendingServerRequests.mockResolvedValue([])

@@ -2,6 +2,7 @@ import { agentEventsForItem, groupAgentEvents, hydrateAgentEvents, mergeAgentEve
 import type { ThreadAlert } from './useThreadNotifications'
 import type { ZenModelMetadata } from '../types/zenModels'
 import { computed, ref } from 'vue'
+import { normalizeReasoningEffort, resolveReasoningEffort, reasoningEffortsForModel } from '../utils/reasoningEffort'
 import { makeThreadTitle } from '../utils/threadTitle'
 import { t } from './useUiLanguage'
 import {
@@ -97,7 +98,6 @@ const TURN_START_FOLLOW_UP_SYNC_DELAY_MS = 3000
 const RECENT_THREAD_MESSAGE_LOAD_REUSE_MS = 2000
 const RECENT_THREAD_LIST_LOAD_REUSE_MS = 2000
 const RECENT_SKILLS_LOAD_REUSE_MS = 2000
-const REASONING_EFFORT_OPTIONS: ReasoningEffort[] = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh']
 const GLOBAL_SERVER_REQUEST_SCOPE = '__global__'
 const MODEL_FALLBACK_ID = 'gpt-5.4-mini'
 const OPENCODE_ZEN_DEFAULT_MODEL = 'muse-spark-1.3-contributor-free'
@@ -304,18 +304,13 @@ function loadSelectedReasoningEffortMap(): Record<string, ReasoningEffort> {
     const parsed = JSON.parse(raw) as unknown
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return result
     for (const [contextId, value] of Object.entries(parsed as Record<string, unknown>)) {
-      if (contextId && typeof value === 'string' && REASONING_EFFORT_OPTIONS.includes(value as ReasoningEffort)) {
-        result[contextId] = value as ReasoningEffort
-      }
+      const effort = normalizeReasoningEffort(value)
+      if (contextId && effort) result[contextId] = effort
     }
   } catch {
     // Ignore invalid or inaccessible browser storage.
   }
   return result
-}
-
-function readSelectedReasoningEffort(state: Record<string, ReasoningEffort>, threadId: string): ReasoningEffort | '' {
-  return state[toThreadContextId(threadId)] ?? state[NEW_THREAD_COLLABORATION_MODE_CONTEXT] ?? ''
 }
 
 function saveSelectedReasoningEffortMap(state: Record<string, ReasoningEffort>): void {
@@ -1473,7 +1468,9 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
   const eventUnreadByThreadId = ref<Record<string, boolean>>({})
   const availableModelIds = ref<string[]>([])
   const availableModelMetadata = ref<ZenModelMetadata[]>([])
-  const availableModelReasoningMetadata = ref<ModelReasoningMetadata[]>([])
+  const reasoningCatalog = ref<{ providerId: string; models: ModelReasoningMetadata[] }>({ providerId: '', models: [] })
+  const availableModelReasoningMetadata = computed(() => reasoningModelsForThread(selectedThreadId.value))
+  const configuredEffort = ref<ReasoningEffort>('')
   const availableCollaborationModes = ref<CollaborationModeOption[]>([
     { value: 'default', label: 'Default' },
     { value: 'plan', label: 'Plan' },
@@ -1487,9 +1484,8 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
   )
   const selectedModelId = ref(readSelectedModel(selectedModelIdByContext.value, selectedThreadId.value))
   const selectedReasoningEffortByContext = ref<Record<string, ReasoningEffort>>(loadSelectedReasoningEffortMap())
-  const selectedReasoningEffort = ref<ReasoningEffort | ''>(
-    readSelectedReasoningEffort(selectedReasoningEffortByContext.value, selectedThreadId.value) || 'medium',
-  )
+  // A temporarily missing catalog or a model switch must not rewrite a saved preference.
+  const selectedReasoningEffort = computed(() => reasoningEffortForThread(selectedThreadId.value))
   const selectedSpeedMode = ref<SpeedMode>('standard')
   const activeProviderId = ref('')
   const codexCliMissingError = ref('')
@@ -1735,8 +1731,6 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
       saveSelectedThreadId(nextThreadId)
     }
     selectedModelId.value = readProviderCompatibleSelectedModel(readModelIdForThread(nextThreadId))
-    selectedReasoningEffort.value = readSelectedReasoningEffort(selectedReasoningEffortByContext.value, nextThreadId) || 'medium'
-    ensureSelectedReasoningEffortSupported()
     selectedCollaborationMode.value = readSelectedCollaborationMode(
       selectedCollaborationModeByContext.value,
       nextThreadId,
@@ -1775,7 +1769,6 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
       ensureAvailableModelIds(normalizedModelId)
     }
     saveSelectedModelMap(selectedModelIdByContext.value)
-    if (threadId.trim() === selectedThreadId.value) ensureSelectedReasoningEffortSupported()
   }
 
   function setSelectedModelId(modelId: string): void {
@@ -1921,6 +1914,7 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
 
     try {
       await applyFallbackModelSelection(threadId)
+      const fallbackEffort = reasoningEffortForThread(threadId, MODEL_FALLBACK_ID, pending.effort)
       // Remove the failed user turn before replaying on fallback model to avoid duplicated user messages.
       try {
         const rollback = await rollbackThread(threadId, 1)
@@ -1940,7 +1934,7 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
       setTurnSummaryForThread(threadId, null)
       setTurnActivityForThread(threadId, {
         label: 'Thinking',
-        details: buildPendingTurnDetails(MODEL_FALLBACK_ID, pending.effort, pending.collaborationMode),
+        details: buildPendingTurnDetails(MODEL_FALLBACK_ID, fallbackEffort, pending.collaborationMode),
       })
       setThreadInProgress(threadId, true)
 
@@ -1963,7 +1957,7 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
         pending.text,
         pending.imageUrls,
         MODEL_FALLBACK_ID,
-        pending.effort || undefined,
+        fallbackEffort,
         pending.skills.length > 0 ? pending.skills : undefined,
         pending.fileAttachments,
         pending.collaborationMode,
@@ -1983,31 +1977,41 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
     }
   }
 
+  function reasoningModelsForThread(threadId: string): ModelReasoningMetadata[] {
+    const catalog = reasoningCatalog.value
+    return catalog.providerId === readProviderIdForThread(threadId) ? catalog.models : []
+  }
+
+  function reasoningContextId(threadId: string): string {
+    return threadId.trim() || toProviderModelContextId(activeProviderId.value)
+  }
+
+  function reasoningEffortForThread(threadId: string, model = readModelIdForThread(threadId), preferred?: ReasoningEffort): ReasoningEffort {
+    const providerId = readProviderIdForThread(threadId)
+    const saved = selectedReasoningEffortByContext.value
+    const legacy = !threadId && providerId === 'codex' ? saved[NEW_THREAD_COLLABORATION_MODE_CONTEXT] : ''
+    const configured = providerId === activeProviderId.value ? configuredEffort.value : ''
+    const effort = preferred || saved[reasoningContextId(threadId)] || legacy || configured
+    return resolveReasoningEffort(effort, reasoningModelsForThread(threadId).find(row => row.id === model))
+  }
+
   function setSelectedReasoningEffortForThread(threadId: string, effort: ReasoningEffort | ''): void {
-    if (effort && !REASONING_EFFORT_OPTIONS.includes(effort)) return
-    const contextId = toThreadContextId(threadId)
+    const contextId = reasoningContextId(threadId)
     const nextMap = cloneStringKeyedRecord(selectedReasoningEffortByContext.value)
+    if (!threadId && normalizeProviderContextId(activeProviderId.value) === 'codex') {
+      delete nextMap[NEW_THREAD_COLLABORATION_MODE_CONTEXT]
+    }
     if (effort) nextMap[contextId] = effort
     else delete nextMap[contextId]
     selectedReasoningEffortByContext.value = nextMap
-    if (threadId.trim() === selectedThreadId.value) {
-      selectedReasoningEffort.value = readSelectedReasoningEffort(nextMap, threadId) || 'medium'
-    }
     saveSelectedReasoningEffortMap(nextMap)
   }
 
   function setSelectedReasoningEffort(effort: ReasoningEffort | ''): void {
+    const model = readModelIdForThread(selectedThreadId.value)
+    const metadata = availableModelReasoningMetadata.value.find(row => row.id === model)
+    if (effort && !reasoningEffortsForModel(metadata).includes(effort)) return
     setSelectedReasoningEffortForThread(selectedThreadId.value, effort)
-  }
-
-  function ensureSelectedReasoningEffortSupported(): void {
-    const metadata = availableModelReasoningMetadata.value.find((row) => row.id === readModelIdForThread(selectedThreadId.value))
-    if (!metadata || metadata.supportedReasoningEfforts.length === 0) return
-    if (selectedReasoningEffort.value && metadata.supportedReasoningEfforts.includes(selectedReasoningEffort.value)) return
-    const fallback = metadata.defaultReasoningEffort && metadata.supportedReasoningEfforts.includes(metadata.defaultReasoningEffort)
-      ? metadata.defaultReasoningEffort
-      : metadata.supportedReasoningEfforts[0]
-    if (fallback) setSelectedReasoningEffort(fallback)
   }
 
   async function updateSelectedSpeedMode(mode: SpeedMode): Promise<void> {
@@ -2067,6 +2071,7 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
       const normalizedConfiguredModelId = currentConfig.model.trim()
       const normalizedProviderId = normalizeProviderContextId(currentConfig.providerId)
       activeProviderId.value = normalizedProviderId
+      configuredEffort.value = normalizeReasoningEffort(currentConfig.reasoningEffort)
       const targetProviderId = readProviderIdForThread(selectedThreadId.value)
       const isProviderBacked = targetProviderId !== 'codex'
       let metadata: ZenModelMetadata[] = []
@@ -2080,7 +2085,7 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
       })
       if (generation !== modelRefreshGeneration || refreshThreadId !== selectedThreadId.value) return
       availableModelMetadata.value = metadata
-      availableModelReasoningMetadata.value = reasoningMetadata
+      reasoningCatalog.value = { providerId: targetProviderId, models: reasoningMetadata }
       const normalizedSelectedModelId = readModelIdForThread(refreshThreadId)
       const providerModelContextId = toProviderModelContextId(targetProviderId)
       const providerScopedModelId = providerModelContextId
@@ -2133,13 +2138,6 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
         saveSelectedModelMap(selectedModelIdByContext.value)
       }
 
-      // config/read is a default, never a replacement for a thread/user preference.
-      if (!readSelectedReasoningEffort(selectedReasoningEffortByContext.value, refreshThreadId)
-        && currentConfig.reasoningEffort
-        && REASONING_EFFORT_OPTIONS.includes(currentConfig.reasoningEffort as ReasoningEffort)) {
-        selectedReasoningEffort.value = currentConfig.reasoningEffort as ReasoningEffort
-      }
-      ensureSelectedReasoningEffortSupported()
       selectedSpeedMode.value = currentConfig.speedMode
     } catch (unknownError) {
       if (isCodexCliMissingError(unknownError)) {
@@ -2325,7 +2323,6 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
     const nextSelectedReasoningMap = pruneThreadContextStateMap(selectedReasoningEffortByContext.value, activeThreadIds)
     if (nextSelectedReasoningMap !== selectedReasoningEffortByContext.value) {
       selectedReasoningEffortByContext.value = nextSelectedReasoningMap
-      selectedReasoningEffort.value = readSelectedReasoningEffort(nextSelectedReasoningMap, selectedThreadId.value) || 'medium'
       saveSelectedReasoningEffortMap(nextSelectedReasoningMap)
     }
     const nextSelectedCollaborationModeMap = pruneThreadContextStateMap(
@@ -4998,7 +4995,7 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
         skills,
         fileAttachments,
         model: readModelIdForThread(threadId),
-        effort: selectedReasoningEffort.value,
+        effort: reasoningEffortForThread(threadId),
         collaborationMode: collaborationModeOverride === 'plan'
           ? 'plan'
           : collaborationModeOverride === 'default'
@@ -5039,7 +5036,7 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
         label: 'Thinking',
         details: buildPendingTurnDetails(
           readModelIdForThread(threadId),
-          selectedReasoningEffort.value,
+          reasoningEffortForThread(threadId),
           collaborationModeOverride === 'plan'
             ? 'plan'
             : collaborationModeOverride === 'default'
@@ -5084,6 +5081,7 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
     const targetCwd = cwd.trim()
     const selectedModel = readModelIdForThread(NEW_THREAD_COLLABORATION_MODE_CONTEXT).trim()
     const selectedMode = selectedCollaborationMode.value
+    const selectedEffort = reasoningEffortForThread('', selectedModel)
     if (!nextText && imageUrls.length === 0 && fileAttachments.length === 0) return ''
 
     isSendingMessage.value = true
@@ -5097,7 +5095,7 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
         setThreadModelId(threadId, startedThread.model)
         setThreadModelProviderId(threadId, startedThread.modelProvider || activeProviderId.value)
         setSelectedCollaborationModeForThread(threadId, selectedMode)
-        setSelectedReasoningEffortForThread(threadId, selectedReasoningEffort.value)
+        setSelectedReasoningEffortForThread(threadId, selectedEffort)
       } catch (unknownError) {
         if (selectedModel && selectedModel !== MODEL_FALLBACK_ID && isUnsupportedChatGptModelError(unknownError)) {
           await applyFallbackModelSelection()
@@ -5106,7 +5104,7 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
           setThreadModelId(threadId, fallbackThread.model)
           setThreadModelProviderId(threadId, fallbackThread.modelProvider || activeProviderId.value)
           setSelectedCollaborationModeForThread(threadId, selectedMode)
-          setSelectedReasoningEffortForThread(threadId, selectedReasoningEffort.value)
+          setSelectedReasoningEffortForThread(threadId, selectedEffort)
         } else {
           throw unknownError
         }
@@ -5178,7 +5176,7 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
     fileAttachments: FileAttachment[] = [],
     collaborationModeOverride?: CollaborationModeKind,
   ): Promise<void> {
-    const reasoningEffort = selectedReasoningEffort.value
+    const reasoningEffort = reasoningEffortForThread(threadId)
     const collaborationMode = collaborationModeOverride === 'plan' ? 'plan' : collaborationModeOverride === 'default'
       ? 'default'
       : selectedCollaborationMode.value
@@ -5221,6 +5219,7 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
         }
       }
       const modelId = readModelIdForThread(threadId)
+      const resolvedEffort = reasoningEffortForThread(threadId, modelId, reasoningEffort)
 
       let startedTurnId = ''
       try {
@@ -5229,7 +5228,7 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
           nextText,
           normalizedImageUrls,
           modelId || undefined,
-          reasoningEffort || undefined,
+          resolvedEffort,
           skills.length > 0 ? skills : undefined,
           fileAttachments,
           collaborationMode,
@@ -5237,12 +5236,13 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
       } catch (unknownError) {
         if (modelId && modelId !== MODEL_FALLBACK_ID && isUnsupportedChatGptModelError(unknownError)) {
           await applyFallbackModelSelection(threadId)
+          const fallbackEffort = reasoningEffortForThread(threadId, MODEL_FALLBACK_ID, reasoningEffort)
           setPendingTurnRequest(threadId, {
             text: normalizedText,
             imageUrls: [...normalizedImageUrls],
             skills: normalizedSkills,
             fileAttachments: normalizedFileAttachments,
-            effort: reasoningEffort,
+            effort: fallbackEffort,
             collaborationMode,
             fallbackRetried: true,
           })
@@ -5251,7 +5251,7 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
             nextText,
             normalizedImageUrls,
             MODEL_FALLBACK_ID,
-            reasoningEffort || undefined,
+            fallbackEffort,
             skills.length > 0 ? skills : undefined,
             fileAttachments,
             collaborationMode,

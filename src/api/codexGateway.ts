@@ -32,7 +32,6 @@ import {
 } from './normalizers/v2'
 import type {
   SpeedMode,
-  ReasoningEffort as UiReasoningEffort,
   UiAccountEntry,
   UiAccountQuotaStatus,
   UiAccountUnavailableReason,
@@ -60,12 +59,9 @@ import type {
   UiThreadAutomationStatus,
 } from '../types/codex'
 import { normalizePathForUi } from '../pathUtils.js'
+import { normalizeReasoningEffort, type ModelReasoningMetadata } from '../utils/reasoningEffort.js'
 
-export type ModelReasoningMetadata = {
-  id: string
-  defaultReasoningEffort: UiReasoningEffort | ''
-  supportedReasoningEfforts: UiReasoningEffort[]
-}
+export type { ModelReasoningMetadata }
 
 type CurrentModelConfig = {
   model: string
@@ -214,7 +210,7 @@ let cachedWorkspaceRootsState: WorkspaceRootsState | null = null
 export type StoredQueuedMessage = {
   id: string
   model?: string
-  effort?: UiReasoningEffort | ''
+  effort?: ReasoningEffort | ''
   text: string
   imageUrls: string[]
   skills: Array<{ name: string; path: string }>
@@ -695,13 +691,6 @@ async function enrichThreadMessagesWithFallback(threadId: string, messages: UiMe
   } catch {
     return messages
   }
-}
-
-function normalizeReasoningEffort(value: unknown): ReasoningEffort | '' {
-  const allowed: ReasoningEffort[] = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh']
-  return typeof value === 'string' && allowed.includes(value as ReasoningEffort)
-    ? (value as ReasoningEffort)
-    : ''
 }
 
 function normalizeSpeedMode(value: unknown): SpeedMode {
@@ -1502,7 +1491,7 @@ export async function removeAccount(storageId: string): Promise<AccountsListResu
 
 export type ResumedThread = {
   model: string
-  reasoningEffort: UiReasoningEffort | ''
+  reasoningEffort: ReasoningEffort | ''
   modelProvider: string
   messages: UiMessage[]
   inProgress: boolean
@@ -1556,7 +1545,7 @@ export async function resumeThread(threadId: string): Promise<ResumedThread> {
     const messages = normalizeThreadMessagesV2(payload, startTurnIndex)
     return {
       model: normalizeThreadModelFromPayload(payload),
-      reasoningEffort: normalizeReasoningEffort((payload as { reasoningEffort?: unknown }).reasoningEffort) as UiReasoningEffort | '',
+      reasoningEffort: normalizeReasoningEffort((payload as { reasoningEffort?: unknown }).reasoningEffort),
       modelProvider: normalizeThreadModelProviderFromPayload(payload),
       messages,
       agentEvents: agentEventsForTurns(payload.thread.turns),
@@ -2101,12 +2090,13 @@ export async function getAvailableModelIds(options: { includeProviderModels?: bo
   options.onReasoningMetadata?.(payload.data.flatMap((row) => {
     const id = row.id || row.model
     if (!id) return []
-    const supportedReasoningEfforts = (row.supportedReasoningEfforts ?? [])
-      .map((option) => normalizeReasoningEffort(option.reasoningEffort))
-      .filter((effort): effort is UiReasoningEffort => effort !== '')
+    const efforts = Array.isArray(row.supportedReasoningEfforts) ? row.supportedReasoningEfforts : []
+    const supportedReasoningEfforts = [...new Set(efforts
+      .map(option => normalizeReasoningEffort(option?.reasoningEffort))
+      .filter(Boolean))]
     return [{
       id,
-      defaultReasoningEffort: normalizeReasoningEffort(row.defaultReasoningEffort) as UiReasoningEffort | '',
+      defaultReasoningEffort: normalizeReasoningEffort(row.defaultReasoningEffort),
       supportedReasoningEfforts,
     }]
   }))
@@ -2553,7 +2543,7 @@ function normalizeStoredQueuedMessage(value: unknown): StoredQueuedMessage | nul
     skills,
     fileAttachments,
     model: typeof record.model === 'string' ? record.model.trim() : '',
-    effort: normalizeReasoningEffort(record.effort) as UiReasoningEffort | '',
+    effort: normalizeReasoningEffort(record.effort),
     collaborationMode: record.collaborationMode === 'plan' ? 'plan' : 'default',
   }
 }

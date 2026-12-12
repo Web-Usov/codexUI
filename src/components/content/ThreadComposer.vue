@@ -450,6 +450,7 @@ import type {
   UiThreadTokenUsage,
   UiTokenUsageBreakdown,
 } from '../../types/codex'
+import { reasoningOptionsForModel } from '../../utils/reasoningEffort'
 import { useDictation } from '../../composables/useDictation'
 import { useMobile } from '../../composables/useMobile'
 import { useUiLanguage } from '../../composables/useUiLanguage'
@@ -652,21 +653,9 @@ const isAndroid = typeof navigator !== 'undefined' && /Android/i.test(navigator.
 const DRAFT_STORAGE_PREFIX = 'codex-web-local.thread-draft.v1.'
 let lastActiveThreadId = ''
 
-const allReasoningOptions: Array<{ value: ReasoningEffort; label: string }> = [
-  { value: 'none', label: 'None' },
-  { value: 'minimal', label: 'Minimal' },
-  { value: 'low', label: 'Low' },
-  { value: 'medium', label: 'Medium' },
-  { value: 'high', label: 'High' },
-  { value: 'xhigh', label: 'Extra high' },
-]
-const reasoningOptions = computed(() => {
-  const metadata = props.modelReasoningMetadata?.find((row) => row.id === props.selectedModel)
-  const supported = metadata?.supportedReasoningEfforts ?? []
-  return supported.length > 0
-    ? allReasoningOptions.filter((option) => supported.includes(option.value))
-    : allReasoningOptions
-})
+const reasoningOptions = computed(() => reasoningOptionsForModel(
+  props.modelReasoningMetadata?.find((row) => row.id === props.selectedModel),
+))
 function formatModelLabel(modelId: string): string {
   return modelId.trim().replace(/^gpt/i, 'GPT')
 }
@@ -1223,7 +1212,7 @@ function disableGoalMode(): void {
 }
 
 function onReasoningEffortSelect(value: string): void {
-  emit('update:selected-reasoning-effort', value as ReasoningEffort)
+  emit('update:selected-reasoning-effort', value)
 }
 
 function onToggleSpeedMode(): void {
