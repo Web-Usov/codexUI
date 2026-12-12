@@ -90,3 +90,45 @@ async function networkFirstStatic(request) {
     return (await cache.match(request)) || Response.error()
   }
 }
+
+// Only live tabs produce these events. No push subscription or chat content is needed.
+const recentAlerts = new Set()
+self.addEventListener('message', (event) => {
+  const message = event.data
+  if (message?.type !== 'thread-alert' || !message.threadId || !event.source) return
+  event.waitUntil(showThreadAlert(event.source.id, message))
+})
+
+async function showThreadAlert(clientId, { threadId, title, options, id }) {
+  // Let the focused app decide whether the user is already reading this thread.
+  const windows = await self.clients.matchAll({ type: 'window' })
+  if (windows.some((client) => client.focused && client.visibilityState === 'visible' && client.id !== clientId)) return
+  const key = JSON.stringify([options.tag, id])
+  if (recentAlerts.has(key)) return
+  recentAlerts.add(key)
+  if (recentAlerts.size > 100) recentAlerts.delete(recentAlerts.values().next().value)
+  try {
+    await self.registration.showNotification(title, {
+      tag: options.tag, silent: options.silent, data: { threadId, clientId },
+    })
+  } catch {
+    recentAlerts.delete(key)
+  }
+}
+
+self.addEventListener('notificationclick', (event) => {
+  const { threadId, clientId } = event.notification.data || {}
+  if (!threadId) return
+  event.notification.close()
+  event.waitUntil(openNotifiedThread(threadId, clientId))
+})
+
+async function openNotifiedThread(threadId, clientId) {
+  const client = await self.clients.get(clientId)
+  if (client) {
+    client.postMessage({ type: 'open-notified-thread', threadId })
+    if (!client.focused) await client.focus()
+  } else {
+    await self.clients.openWindow('/#/thread/' + encodeURIComponent(threadId))
+  }
+}

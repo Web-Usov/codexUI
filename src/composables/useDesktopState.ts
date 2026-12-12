@@ -1,3 +1,4 @@
+import type { ThreadAlert } from './useThreadNotifications'
 import type { ZenModelMetadata } from '../types/zenModels'
 import { computed, ref } from 'vue'
 import {
@@ -866,6 +867,7 @@ type TurnStartedInfo = {
 }
 
 type TurnCompletedInfo = {
+  status: string
   threadId: string
   turnId: string
   completedAtMs: number
@@ -1428,7 +1430,7 @@ export function filterGroupsByWorkspaceRoots(
   return orderGroupsByWorkspaceProjectOrder(filteredGroups, rootsState, duplicateLeafNames)
 }
 
-export function useDesktopState() {
+export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
   const projectGroups = ref<UiProjectGroup[]>([])
   const sourceGroups = ref<UiProjectGroup[]>([])
   const selectedThreadId = ref(loadSelectedThreadId())
@@ -3194,6 +3196,16 @@ export function useDesktopState() {
       nextRows.splice(index, 1, request)
     } else {
       nextRows.push(request)
+      if (threadId !== GLOBAL_SERVER_REQUEST_SCOPE) {
+        const approval = isApprovalRequestMethod(request.method)
+        if (approval || request.method === 'item/tool/requestUserInput' || request.method === 'mcpServer/elicitation/request') {
+          notify?.({
+            threadId,
+            kind: approval ? 'approval' : 'response',
+            id: request.turnId ? `${request.turnId}:${request.id}` : String(request.id),
+          })
+        }
+      }
     }
 
     pendingServerRequestsByThreadId.value = {
@@ -3423,6 +3435,7 @@ export function useDesktopState() {
     return {
       threadId,
       turnId,
+      status: readString(turnPayload?.status) || readString(params.status),
       completedAtMs,
       startedAtMs,
     }
@@ -3917,6 +3930,11 @@ export function useDesktopState() {
       setThreadInProgress(completedTurn.threadId, false)
       setTurnActivityForThread(completedTurn.threadId, null)
       markThreadUnreadByEvent(completedTurn.threadId)
+      if (!turnErrorMessage && (!completedTurn.status || completedTurn.status === 'completed')) {
+        const id = completedTurn.turnId === `${completedTurn.threadId}:unknown`
+          ? String(completedTurn.completedAtMs) : completedTurn.turnId
+        notify?.({ threadId: completedTurn.threadId, kind: 'completed', id })
+      }
       if (!shouldRetryWithFallback) {
         clearPendingTurnRequest(completedTurn.threadId)
         scheduleQueueStateRefresh(completedTurn.threadId)

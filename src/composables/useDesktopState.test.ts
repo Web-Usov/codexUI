@@ -1317,3 +1317,41 @@ describe('findAdjacentThreadId', () => {
     expect(findAdjacentThreadId([thread('selected-thread', '/tmp/project')], 'selected-thread')).toBe('')
   })
 })
+
+describe('live thread alerts', () => {
+  it('only reports completed turns and new actionable thread requests', async () => {
+    installTestWindow()
+    const notify = vi.fn()
+    let emit: (notification: { method: string; params: unknown }) => void = () => {}
+    gatewayMocks.subscribeCodexNotifications.mockImplementationOnce((handler) => {
+      emit = handler
+      return vi.fn()
+    })
+    const threadId = 'chat'
+    const request = (id: number, method: string) => ({ id, method, params: { threadId } })
+    const existing = request(1, 'item/fileChange/requestApproval')
+    gatewayMocks.getPendingServerRequests.mockResolvedValueOnce([existing])
+    const state = useDesktopState(notify)
+    state.startPolling()
+    await Promise.resolve()
+    for (const params of [
+      existing,
+      request(2, 'execCommandApproval'),
+      request(2, 'execCommandApproval'),
+      request(3, 'item/tool/requestUserInput'),
+      request(4, 'unknown'),
+      { id: 5, method: 'execCommandApproval', params: {} },
+    ]) {
+      emit({ method: 'server/request', params })
+    }
+    for (const status of ['interrupted', 'failed', 'completed']) {
+      emit({ method: 'turn/completed', params: { threadId, turn: { id: 'turn', status } } })
+    }
+    state.stopPolling()
+    expect(notify.mock.calls).toEqual([
+      [{ threadId, kind: 'approval', id: '2' }],
+      [{ threadId, kind: 'response', id: '3' }],
+      [{ threadId, kind: 'completed', id: 'turn' }],
+    ])
+  })
+})

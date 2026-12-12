@@ -230,6 +230,28 @@
                 <span class="sidebar-settings-label">{{ t('When busy, send as') }}</span>
                 <span class="sidebar-settings-value">{{ inProgressSendMode === 'steer' ? t('Steer') : t('Queue') }}</span>
               </button>
+              <div class="sidebar-settings-notifications" role="group" aria-labelledby="notifications-label">
+                <button
+                  class="sidebar-settings-row" type="button" role="switch"
+                  :aria-checked="notificationsEnabled" :disabled="!!notificationUnavailable || requestingPermission"
+                  :aria-describedby="notificationUnavailable ? 'notifications-help' : undefined"
+                  :title="notificationUnavailable || t('Notify when another chat needs attention or a reply is ready in the background.')"
+                  @click="toggleNotifications"
+                >
+                  <span id="notifications-label" class="sidebar-settings-label font-medium">{{ t('Notifications') }}</span>
+                  <span class="sidebar-settings-toggle" :class="{ 'is-on': notificationsEnabled }" />
+                </button>
+                <small v-if="notificationUnavailable" id="notifications-help" class="sidebar-settings-notifications-help">
+                  {{ notificationUnavailable }}
+                </small>
+                <label
+                  v-if="notificationsEnabled" class="sidebar-settings-sound"
+                  :title="t('Use the system notification sound if available.')"
+                >
+                  <input type="checkbox" :checked="notificationSound" @change="toggleSound" />
+                  {{ t('Play sound') }}
+                </label>
+              </div>
               <button class="sidebar-settings-row" type="button" :title="SETTINGS_HELP.appearance" @click="cycleDarkMode">
                 <span class="sidebar-settings-label">{{ t('Appearance') }}</span>
                 <span class="sidebar-settings-value">{{ darkMode === 'system' ? t('System') : darkMode === 'dark' ? t('Dark') : t('Light') }}</span>
@@ -1218,6 +1240,7 @@ import IconTablerTarget from './components/icons/IconTablerTarget.vue'
 import IconTablerSettings from './components/icons/IconTablerSettings.vue'
 import IconTablerTerminal from './components/icons/IconTablerTerminal.vue'
 import IconTablerX from './components/icons/IconTablerX.vue'
+import { useThreadNotifications } from './composables/useThreadNotifications'
 import { useDesktopState } from './composables/useDesktopState'
 import { useMobile } from './composables/useMobile'
 import { useUiLanguage } from './composables/useUiLanguage'
@@ -1443,6 +1466,11 @@ const WHISPER_LANGUAGES: Record<string, string> = {
 }
 
 const {
+  enabled: notificationsEnabled, sound: notificationSound, unavailable: notificationUnavailable,
+  requesting: requestingPermission, toggle: toggleNotifications, toggleSound, notify,
+} = useThreadNotifications((id) => route.name === 'thread' && routeThreadId.value === id, onSelectThread)
+
+const {
   projectGroups,
   projectDisplayNameById,
   selectedThread,
@@ -1507,7 +1535,7 @@ const {
   stopPolling,
   primeSelectedThread,
   rollbackSelectedThread,
-} = useDesktopState()
+} = useDesktopState(notify)
 
 const route = useRoute()
 const router = useRouter()
@@ -5836,6 +5864,22 @@ async function loadWorktreeBranches(sourceCwd: string): Promise<void> {
 
 .sidebar-settings-row + .sidebar-settings-row {
   @apply border-t border-zinc-100;
+}
+
+.sidebar-settings-notifications {
+  @apply border-y border-zinc-100 bg-zinc-50/60;
+}
+
+.sidebar-settings-notifications-help {
+  @apply block px-3 pb-2.5 text-xs text-zinc-600;
+}
+
+.sidebar-settings-sound {
+  @apply flex items-center gap-2 pl-6 pr-3 pb-2.5 pt-1 text-[13px] text-zinc-600 cursor-pointer hover:text-zinc-900;
+}
+
+.sidebar-settings-sound input {
+  @apply size-3.5 accent-zinc-800 cursor-pointer;
 }
 
 .sidebar-settings-telegram-panel {
