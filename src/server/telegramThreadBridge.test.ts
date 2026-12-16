@@ -166,6 +166,18 @@ it('italicizes progress prose while preserving links and code, and leaves final 
   ])
 })
 
+it('keeps emphasis out of code and URLs in live replies as well as history', async () => {
+  const { bridge, item, complete, messages } = setup()
+  bridge.configureProgress(true)
+  item({ ...update, text: '**Read `a_b`** and `c_d`' })
+  complete([{ ...final, text: '__Done__ _now_ on some_file_name [link](https://example.org/a_b_c)' }])
+  await flush()
+  expect(messages()).toEqual([
+    [42, '🟡 <b>Дом</b>\n<i><b>Read </b></i><code>a_b</code><i> and </i><code>c_d</code>'],
+    [42, '🟢 <b>Дом</b>\n<b>Done</b> <i>now</i> on some_file_name <a href="https://example.org/a_b_c">link</a>'],
+  ])
+})
+
 it('preserves both indicators if Telegram rejects HTML and needs plain text', async () => {
   const { bridge, item, complete, send } = setup()
   bridge.configureProgress(true)
@@ -290,6 +302,56 @@ it('uses the same icons in the thread picker history and /history, even with liv
   ].join('\n\n')
   expect(messages()).toEqual([[42, 'Connected to thread: saved'], [42, expected], [42, expected]])
   expect(rpc.mock.calls).toEqual(Array(2).fill(['thread/read', { threadId: 'saved', includeTurns: true }]))
+})
+
+it('formats a clipped reply with multiple code identifiers in the picker and /history', async () => {
+  const { receive, send, rpc } = setup()
+  const text = [
+    'x'.repeat(3600), 'Проверяю `one_id` и `two_more_ids`.',
+    '---', '# 5. Мой вывод', '**Рекомендую обновить.**', '- **2026.9** — диагностика',
+  ].join('\n\n')
+  rpc.mockResolvedValue({ thread: { turns: [{ items: [{ ...final, text }] }] } })
+  const chat = { id: 42 }
+  receive([{ callback_query: { id: 'selection', from: chat, message: { chat }, data: 'thread:saved' } }, historyCommand])
+  await flush()
+  const messages = send.mock.calls.map(([message]) => message)
+  expect(messages).toHaveLength(3)
+  expect(messages[1]).toEqual(messages[2])
+  expect(messages[1]).toMatchObject({ parse_mode: 'HTML' })
+  expect(messages[1].text).toMatch(/^Recent history:\n\n🟢 …x+/u)
+  expect(messages[1].text.split('\n\n').slice(-5)).toEqual([
+    'Проверяю <code>one_id</code> и <code>two_more_ids</code>.',
+    '───', '<b>5. Мой вывод</b>', '<b>Рекомендую обновить.</b>', '- <b>2026.9</b> — диагностика',
+  ])
+})
+
+it('keeps user text literal and formats each assistant entry independently, including its first line', async () => {
+  const { receive, messages, rpc } = setup()
+  const items = [
+    { type: 'userMessage', content: [{ type: 'text', text: '**literal** & <b> `x_y`' }] },
+    { ...update, text: '# Проверяю `a_b`' },
+    { ...final, text: '# Вывод\n**См. [тест](https://example.org/a_b_c?x=1&y=2) и `a_b_c`.**\n```\n---\n**literal**\n```' },
+  ]
+  rpc.mockResolvedValue({ thread: { turns: [{ items }] } })
+  receive([historyCommand])
+  await flush()
+  expect(messages()).toEqual([[42, [
+    'Recent history:', '🔵 **literal** &amp; &lt;b&gt; `x_y`', '🟡 <b>Проверяю </b><code>a_b</code>',
+    '🟢 <b>Вывод</b>\n<b>См. <a href="https://example.org/a_b_c?x=1&amp;y=2">тест</a> и </b><code>a_b_c</code><b>.</b>\n<pre>---\n**literal**</pre>',
+  ].join('\n\n')]])
+})
+
+it('falls back to readable history without losing links or treating literal code as Markdown', async () => {
+  const { receive, send, rpc } = setup()
+  const text = '# Итог\n---\n**См.** [сайт](https://example.org/a_b) и `**a_b** <x>`'
+  rpc.mockResolvedValue({ thread: { turns: [{ items: [{ ...final, text }] }] } })
+  send.mockResolvedValueOnce(Response.json({ ok: false, error_code: 400, description: 'Bad Request: cannot parse entities' }))
+  receive([historyCommand])
+  await flush()
+  expect(send).toHaveBeenCalledTimes(2)
+  expect(send.mock.calls[1][0]).toEqual({
+    chat_id: 42, text: 'Recent history:\n\n🟢 Итог\n───\nСм. сайт (https://example.org/a_b) и **a_b** <x>',
+  })
 })
 
 it('preserves the history marker when the first row is clipped and HTML falls back to plain text', async () => {

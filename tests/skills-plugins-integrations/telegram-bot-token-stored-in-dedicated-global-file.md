@@ -34,11 +34,13 @@
 5. Restart the test app and Codex app-server with the same isolated home. Do not open the saved thread in a browser. Use `/threads` in Telegram, select that thread, wait for the history, then send a unique message. Repeat with `/thread <id>` after another restart. Check the original thread for exactly one new user message and one final reply. Try a turn with commentary followed by cancellation, then a different unmapped thread.
 6. Uncheck the option, save and repeat step 2 without restarting.
 7. Pick a thread containing user text, progress, an interactive question and a final reply from `/threads`. Run `/history` before sending another prompt. Repeat with a long thread, an empty thread and a legacy reply without a phase.
+8. For history formatting, include a literal user message `**example**` and an assistant reply with over 3500 characters of filler followed by ``Compare `one_id` and `two_more_ids`.``, a line of three hyphens, a heading, bold text and a link with underscores in its URL. Check both the picker and `/history`. In the fixture, reject the first HTML send with a Telegram entity error.
 
 #### Expected results
 - When enabled, each completed commentary or partial answer arrives once, in order, before the final answer. No deltas, reasoning items, tool output, repeated progress on cancellation or messages from unmapped threads arrive.
 - With progress enabled, every chunk starts with 🟡 for updates or 🟢 for the final reply followed by the bold Codex thread title. The body starts on the next line. Progress prose is italicized and code stays monospaced. After renaming, the header shows the updated title. Links and final Markdown retain their formatting. Commands and final replies with progress disabled have no markers.
 - The picker and `/history` show the same recent entries in order. Check 🔵 for user messages, 🟡 for progress, ❓ for structured questions and 🟢 for final or legacy replies. No role labels are added. A long preview fits in one message with up to 12 entries and keeps the first visible icon after truncation. An empty thread keeps its existing notice.
+- Both identifiers stay monospaced, the divider is visible, the heading and emphasis are bold and the link target stays intact. A rejected HTML preview falls back to readable text with the URL, without heading or bold markers. Check literal user text separately in a short preview where it fits.
 - The setting applies to every mapped chat for the bot. Each chat receives only its own thread. Saving chat IDs preserves the setting. The final answer arrives once in either mode.
 
 #### Rollback/Cleanup

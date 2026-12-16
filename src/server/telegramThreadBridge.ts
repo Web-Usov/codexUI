@@ -1,4 +1,5 @@
 import { basename } from 'node:path'
+import { escapeHtml, renderTelegramMarkdown } from './telegramMarkdown.js'
 import { splitTelegramReplyImages, loadTelegramOutgoingImage, type TelegramReplyPart, type TelegramOutgoingImage } from './telegramOutgoingImages.js'
 import type { AsyncQuestions, AsyncRequest } from './asyncQuestions.js'
 import { TelegramQuestions } from './telegramQuestions.js'
@@ -131,71 +132,6 @@ function normalizeTelegramAllowlist(values: unknown): NormalizedTelegramAllowlis
     })
     .filter((value) => Number.isFinite(value)))).slice(0, 100)
   return { allowAllUsers, allowedUserIds }
-}
-
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-}
-
-function renderMarkdownInlineToTelegramHtml(value: string): string {
-  let rendered = escapeHtml(value)
-  rendered = rendered.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2">$1</a>')
-  rendered = rendered.replace(/`([^`\n]+)`/g, '<code>$1</code>')
-  rendered = rendered.replace(/\*\*([^*\n][^*\n]*?)\*\*/g, '<b>$1</b>')
-  rendered = rendered.replace(/__([^_\n][^_\n]*?)__/g, '<b>$1</b>')
-  rendered = rendered.replace(/\*([^*\n][^*\n]*?)\*/g, '<i>$1</i>')
-  rendered = rendered.replace(/_([^_\n][^_\n]*?)_/g, '<i>$1</i>')
-  rendered = rendered.replace(/^(#{1,6})\s+(.+)$/gm, (_match, _hashes, content: string) => `<b>${content}</b>`)
-  return rendered
-}
-
-// Keep code outside Telegram's italic entities, including inline identifiers.
-function renderProgressText(value: string): string {
-  return value.split(/(`[^`\n]+`)/g).map((part, index) => {
-    if (index % 2 === 1) return `<code>${escapeHtml(part.slice(1, -1))}</code>`
-    if (!part.trim()) return part
-    const html = renderMarkdownInlineToTelegramHtml(part).replace(/<\/?i>/g, '')
-    return `<i>${html}</i>`
-  }).join('')
-}
-
-function renderMarkdownToTelegramHtml(markdown: string, progress = false): string {
-  const renderInline = progress ? renderProgressText : renderMarkdownInlineToTelegramHtml
-  const normalized = markdown.replace(/\r\n/g, '\n')
-  const fencedCodeRegex = /```([a-zA-Z0-9_-]+)?\n([\s\S]*?)```/g
-  let cursor = 0
-  const parts: string[] = []
-  let match = fencedCodeRegex.exec(normalized)
-
-  while (match) {
-    const [fullMatch, lang, code] = match
-    const matchIndex = match.index
-    const before = normalized.slice(cursor, matchIndex)
-    if (before) {
-      parts.push(renderInline(before))
-    }
-
-    const escapedCode = escapeHtml((code ?? '').replace(/\n+$/g, ''))
-    const escapedLang = typeof lang === 'string' ? escapeHtml(lang) : ''
-    if (escapedLang) {
-      parts.push(`<pre><code class="language-${escapedLang}">${escapedCode}</code></pre>`)
-    } else {
-      parts.push(`<pre>${escapedCode}</pre>`)
-    }
-
-    cursor = matchIndex + fullMatch.length
-    match = fencedCodeRegex.exec(normalized)
-  }
-
-  const tail = normalized.slice(cursor)
-  if (tail) {
-    parts.push(renderInline(tail))
-  }
-
-  return parts.join('')
 }
 
 function splitTelegramText(text: string, maxLength = TELEGRAM_MESSAGE_MAX_LENGTH): string[] {
@@ -478,21 +414,30 @@ export class TelegramThreadBridge {
     if (chunks.length === 0) return
     const { header } = options
     const marker = MESSAGE_MARKERS[header?.user ? 'user' : header?.progress ? 'progress' : 'final']
-    const htmlHeader = header ? `${marker} <b>${escapeHtml(header.title)}</b>\n` : ''
 
     for (let index = 0; index < chunks.length; index += 1) {
       if (options.canSend && !options.canSend()) return
       const chunk = chunks[index]
       const replyMarkup = index === 0 ? options.replyMarkup : undefined
-      const htmlChunk = htmlHeader + (header?.user ? escapeHtml(chunk) : renderMarkdownToTelegramHtml(chunk, header?.progress))
-      try {
-        await this.sendMessageRequest(chatId, htmlChunk, { replyMarkup, parseMode: 'HTML' })
-      } catch (error) {
-        if (error instanceof Error && error.name === 'TimeoutError') throw error
-        if (options.canSend && !options.canSend()) return
-        const plainChunk = header ? `${marker} ${header.title}\n${chunk}` : chunk
-        await this.sendMessageRequest(chatId, plainChunk, { replyMarkup })
-      }
+      await this.sendFormattedMessage(chatId, plain => {
+        const title = header && (plain ? header.title : `<b>${escapeHtml(header.title)}</b>`)
+        const prefix = header ? `${marker} ${title}\n` : ''
+        if (header?.user) return prefix + (plain ? chunk : escapeHtml(chunk))
+        return prefix + renderTelegramMarkdown(chunk, { progress: header?.progress, plain })
+      }, replyMarkup, options.canSend)
+    }
+  }
+
+  private async sendFormattedMessage(
+    chatId: number, render: (plain: boolean) => string, replyMarkup?: unknown, canSend?: () => boolean,
+  ): Promise<void> {
+    const html = render(false)
+    try {
+      await this.sendMessageRequest(chatId, html, { replyMarkup, parseMode: 'HTML' })
+    } catch (error) {
+      if (error instanceof Error && error.name === 'TimeoutError') throw error
+      if (canSend && !canSend()) return
+      await this.sendMessageRequest(chatId, render(true), { replyMarkup })
     }
   }
 
@@ -640,8 +585,7 @@ export class TelegramThreadBridge {
         await this.sendTelegramMessage(chatId, 'No thread is connected for this chat yet. Use /threads or /newthread first.')
         return
       }
-      const history = await this.readThreadHistorySummary(threadId)
-      await this.sendTelegramMessage(chatId, history)
+      await this.sendThreadHistory(chatId, threadId)
       return
     }
 
@@ -768,10 +712,7 @@ export class TelegramThreadBridge {
     this.bindChatToThread(chatId, threadId)
     await this.answerCallbackQuery(callbackId, 'Thread connected')
     await this.sendTelegramMessage(chatId, `Connected to thread: ${threadId}`)
-    const history = await this.readThreadHistorySummary(threadId)
-    if (history) {
-      await this.sendTelegramMessage(chatId, history)
-    }
+    await this.sendThreadHistory(chatId, threadId)
   }
 
   private isAllowedSender(senderId: unknown): senderId is number {
@@ -1035,7 +976,7 @@ export class TelegramThreadBridge {
     return ''
   }
 
-  private async readThreadHistorySummary(threadId: string): Promise<string> {
+  private async sendThreadHistory(chatId: number, threadId: string): Promise<void> {
     const response = asRecord(await this.appServer.rpc('thread/read', { threadId, includeTurns: true }))
     const thread = asRecord(response?.thread)
     const turns = Array.isArray(thread?.turns) ? thread.turns : []
@@ -1067,19 +1008,26 @@ export class TelegramThreadBridge {
     }
 
     if (historyRows.length === 0) {
-      return 'Thread has no message history yet.'
+      return this.sendTelegramMessage(chatId, 'Thread has no message history yet.')
     }
 
     // Fit one Telegram message without splitting a marker from its text.
     const heading = 'Recent history:\n\n'
-    let summary = ''
+    let remaining = TELEGRAM_MESSAGE_MAX_LENGTH - heading.length
+    const rows: { prefix: string; body: string; user: boolean }[] = []
     for (const { marker, text } of historyRows.slice(-12).reverse()) {
-      const separator = summary ? '\n\n' : ''
-      const available = TELEGRAM_MESSAGE_MAX_LENGTH - heading.length - summary.length - separator.length - marker.length - 1
+      const available = remaining - marker.length - 1
       if (available < 2) break
-      const body = text.length > available ? '…' + text.slice(1 - available).replace(/^[\uDC00-\uDFFF]/u, '') : text
-      summary = `${marker} ${body}${separator}${summary}`
+      const clipped = text.length > available
+      const body = clipped ? text.slice(1 - available).replace(/^[\uDC00-\uDFFF]/u, '') : text
+      const prefix = marker + (clipped ? ' …' : ' ')
+      rows.unshift({ prefix, body, user: marker === MESSAGE_MARKERS.user })
+      remaining -= prefix.length + body.length + 2
     }
-    return heading + summary
+    // Render before adding markers so a leading heading still starts a line.
+    await this.sendFormattedMessage(chatId, plain => heading + rows.map(({ prefix, body, user }) => {
+      if (user) return prefix + (plain ? body : escapeHtml(body))
+      return prefix + renderTelegramMarkdown(body, { plain })
+    }).join('\n\n'))
   }
 }
