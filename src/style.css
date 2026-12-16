@@ -94,15 +94,28 @@
   @apply text-zinc-300;
 }
 
+:root.dark .sidebar-settings-telegram-progress input,
 :root.dark .sidebar-settings-sound input {
   @apply accent-zinc-300;
   color-scheme: dark;
 }
 
+:root.dark .sidebar-settings-telegram-panel,
 :root.dark .sidebar-settings-account-section {
   @apply border-zinc-700 bg-zinc-800/70;
 }
 
+:root.dark .sidebar-settings-field-help {
+  @apply text-zinc-400;
+}
+
+:root.dark .sidebar-settings-input,
+:root.dark .sidebar-settings-textarea {
+  @apply border-zinc-600 bg-zinc-900 text-zinc-200 focus:border-zinc-400 focus:ring-zinc-700;
+}
+
+:root.dark .sidebar-settings-telegram-progress,
+:root.dark .sidebar-settings-field-label,
 :root.dark .sidebar-settings-account-title {
   @apply text-zinc-200;
 }
@@ -115,6 +128,7 @@
   @apply bg-rose-950/40 text-rose-200;
 }
 
+:root.dark .sidebar-settings-telegram-save,
 :root.dark .sidebar-settings-account-refresh,
 :root.dark .sidebar-settings-account-switch,
 :root.dark .sidebar-settings-account-login-button {

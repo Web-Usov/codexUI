@@ -19,3 +19,23 @@
 
 #### Rollback/Cleanup
 - Remove `~/.codex/telegram-bridge.json` to clear saved Telegram token.
+
+### Feature: Optional Telegram progress messages
+
+#### Prerequisites
+- Use an isolated `CODEX_HOME` and a test bot with one allowlisted test chat, or a local Telegram API fixture. Do not copy production credentials. Use only synthetic text.
+- For a local smoke test, use loopback, an isolated Codex app-server and a scripted model response. Check event phases and delivery order within five minutes. Stop test processes after the run.
+
+#### Steps
+1. Open Settings → Telegram with an older configuration lacking `sendProgress`. Verify that **Receive progress messages** is unchecked. Map the chat with `/thread <id>`.
+2. Run a task that produces a visible commentary message, a tool event and a final answer. Check that only the answer arrives.
+3. Check **Receive progress messages**, save, reload, and confirm the checkbox stays checked. Repeat the task from the browser and from Telegram.
+4. Restart the test app, reconnect the chat, and repeat. Try a turn with commentary followed by cancellation, then a different unmapped thread.
+5. Uncheck the option, save and repeat step 2 without restarting.
+
+#### Expected results
+- When enabled, each completed commentary or partial answer arrives once, in order, before the final answer. No deltas, reasoning items, tool output, repeated progress on cancellation or messages from unmapped threads arrive.
+- The setting applies to every mapped chat for the bot. Each chat receives only its own thread. Saving chat IDs preserves the setting. The final answer arrives once in either mode.
+
+#### Rollback/Cleanup
+- Uncheck the option and save. Discard only the isolated test home and fixture data.

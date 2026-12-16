@@ -492,6 +492,13 @@
                 <div class="sidebar-settings-field-help">
                   {{ t('Put one Telegram user ID per line or separate them with commas. Use `*` to allow all Telegram users. Unauthorized users will see their own ID in the rejection message so they can copy it here.') }}
                 </div>
+                <label class="sidebar-settings-telegram-progress">
+                  <input v-model="telegramSendProgressDraft" type="checkbox" :disabled="isTelegramSaving">
+                  <span>{{ t('Receive progress messages') }}</span>
+                </label>
+                <div class="sidebar-settings-field-help">
+                  {{ t('Each linked chat receives updates from its own thread before the final reply.') }}
+                </div>
                 <div v-if="telegramConfigError" class="sidebar-settings-telegram-error">
                   <span>{{ telegramConfigError }}</span>
                   <a class="visible-error-feedback" :href="feedbackMailto" @click="prepareFeedbackLink($event, telegramConfigError)">{{ t('Send feedback') }}</a>
@@ -1751,6 +1758,7 @@ const opencodeZenKey = ref('')
 const isTelegramConfigOpen = ref(false)
 const telegramBotTokenDraft = ref('')
 const telegramAllowedUserIdsDraft = ref('')
+const telegramSendProgressDraft = ref(false)
 const telegramConfigError = ref('')
 const isTelegramSaving = ref(false)
 const isCreateFolderOpen = ref(false)
@@ -2439,6 +2447,7 @@ async function refreshTelegramConfig(): Promise<void> {
   try {
     const config = await getTelegramConfig()
     telegramBotTokenDraft.value = config.botToken
+    telegramSendProgressDraft.value = config.sendProgress
     telegramAllowedUserIdsDraft.value = config.allowedUserIds.map((value) => String(value)).join('\n')
     telegramConfigError.value = ''
   } catch (error) {
@@ -2478,7 +2487,7 @@ async function saveTelegramConfig(): Promise<void> {
   isTelegramSaving.value = true
   telegramConfigError.value = ''
   try {
-    await configureTelegramBot(botToken, allowedUserIds)
+    await configureTelegramBot(botToken, allowedUserIds, telegramSendProgressDraft.value)
     telegramAllowedUserIdsDraft.value = allowedUserIds.map((value) => String(value)).join('\n')
     await Promise.all([
       refreshTelegramConfig(),
@@ -5910,8 +5919,13 @@ async function loadWorktreeBranches(sourceCwd: string): Promise<void> {
   @apply flex items-center gap-2 pl-6 pr-3 pb-2.5 pt-1 text-[13px] text-zinc-600 cursor-pointer hover:text-zinc-900;
 }
 
+.sidebar-settings-telegram-progress {
+  @apply mt-3 flex cursor-pointer items-center gap-2 text-[13px] font-medium text-zinc-700;
+}
+
+.sidebar-settings-telegram-progress input,
 .sidebar-settings-sound input {
-  @apply size-3.5 accent-zinc-800 cursor-pointer;
+  @apply size-3.5 shrink-0 accent-zinc-800 cursor-pointer;
 }
 
 .sidebar-settings-telegram-panel {
