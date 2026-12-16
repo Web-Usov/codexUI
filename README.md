@@ -174,6 +174,10 @@ Bot commands:
 - `/whoami` show your Telegram user/chat IDs and authorization state
 - `/help` show command reference
 
+Thread links live for the current service session. If no thread is linked (including after a restart), send your message as usual. The bot asks where to send it. **Create a new thread** uses the default directory shown in the prompt. **Choose an existing thread** lists recent threads. Selecting a destination sends the original message once and connects the chat for subsequent messages. **Cancel** discards the pending message.
+
+Only the sender can choose. The bot holds one pending message per chat in memory for up to 10 minutes. It waits for your choice before downloading files, transcribing voice notes or starting a turn. A second message while you are choosing gets a reminder and must be resent. After expiry or another restart, send the pending message again. While choosing, `/threads` opens the same picker. Finish or cancel the choice before using `/thread` or `/newthread`.
+
 After you pick a thread from `/threads`, the bot shows the same recent history as `/history`. Each entry starts with 🔵 for your messages, 🟡 for progress, ❓ for interactive questions or 🟢 for final replies and older replies without a phase. The preview fits up to 12 entries in one message, even when live progress is off.
 
 In **Settings → Telegram**, enable **Receive progress messages** and save to forward completed Codex progress updates to all linked chats, each for its own thread. This is off by default. With updates enabled, each message begins with 🟡 for progress or 🟢 for the final reply, followed by the Codex thread title in bold. The body starts on the next line. Progress text is italicized. Only assistant messages marked as commentary or partial answers are forwarded early. Models without phase labels still send just the final reply. Streaming fragments, reasoning events and tool output are excluded.

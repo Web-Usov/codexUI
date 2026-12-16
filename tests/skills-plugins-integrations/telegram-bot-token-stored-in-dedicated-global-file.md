@@ -93,3 +93,22 @@
 
 #### Rollback/Cleanup
 Revert the rich-message change to restore separate text and photo messages. Stop fixture processes and discard only isolated test files/homes. No migration is required.
+
+### Feature: Choose where to send the first Telegram message
+
+#### Prerequisites
+- Use a disposable Codex home, an existing named thread, a test default directory, two allowed senders and a Telegram test chat or Bot API fixture. Use a local scripted model for isolated checks. Keep production credentials separate.
+
+#### Steps
+1. Restart the bridge and app-server. Before opening the saved thread in a browser, send a unique text from Telegram. Check the directory shown and the thread count. Tap **Choose an existing thread**, select the named thread and tap again. Send a second prompt.
+2. Restart and send a different text. Choose **Create a new thread**. Check the thread directory and turns. Repeat with a photo without a caption, a document with a caption and a voice note.
+3. Restart, send a prompt, then send another before choosing. Try to choose as the second sender. Cancel as the first sender and try the old buttons. Repeat after ten minutes, a restart and an allowlist change.
+4. Test an empty list and a failed list request. Repeat with a Russian Telegram client and an English one. With no pending message, verify normal /threads, /thread and /newthread behavior.
+
+#### Expected results
+- Until a choice is made, no thread, turn, download or dictation starts. Only the original sender in the same chat can act. A second prompt gets a reminder and does not overwrite the first.
+- The existing thread receives the original input once and stays connected. Choosing a new thread creates exactly one in the displayed directory. No menu text is added to prompts. Captions, uncaptioned photos and voice notes behave as in a linked chat.
+- Cancelled, expired, repeated and invalidated buttons cannot change a link or send a turn. An empty list still offers creation and cancellation. A list failure allows retry. The choice uses Russian for ru locales and English otherwise.
+
+#### Rollback/Cleanup
+- Stop the isolated processes and discard test homes and files. No persistent bindings or pending messages need migration.
