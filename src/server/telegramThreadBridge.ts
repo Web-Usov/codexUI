@@ -1,8 +1,12 @@
 import { basename } from 'node:path'
 
+import {
+  downloadTelegramFile, selectTelegramFile, telegramAttachment, TelegramFileTooLarge, type TelegramMedia,
+} from './telegramMedia.js'
+
 type TelegramUpdate = {
   update_id?: number
-  message?: {
+  message?: TelegramMedia & {
     message_id?: number
     text?: string
     from?: {
@@ -460,7 +464,7 @@ export class TelegramThreadBridge {
   private async callTelegramApi(method: string, payload: Record<string, unknown>): Promise<Record<string, unknown>> {
     const response = await fetch(this.apiUrl(method), {
       method: 'POST',
-      signal: method === 'sendMessage' ? AbortSignal.timeout(15_000) : undefined,
+      signal: AbortSignal.timeout(15_000), redirect: 'error',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     })
@@ -494,8 +498,8 @@ export class TelegramThreadBridge {
     const message = update.message
     const chatId = message?.chat?.id
     const senderId = message?.from?.id
-    const text = message?.text?.trim()
-    if (typeof chatId !== 'number' || !text) return
+    const text = message?.text?.trim() ?? ''
+    if (!message || typeof chatId !== 'number' || (!text && !selectTelegramFile(message))) return
     if (!this.isAllowedSender(senderId)) {
       await this.sendTelegramMessage(chatId, this.unauthorizedMessage(senderId))
       return
@@ -589,12 +593,32 @@ export class TelegramThreadBridge {
       return
     }
 
-    const threadId = await this.ensureThreadForChat(chatId)
+    const file = selectTelegramFile(message)
+    const token = this.token
+    const mapped = this.threadIdByChatId.get(chatId)
+    let params: Record<string, unknown> = { input: [{ type: 'text', text }] }
+    if (file) {
+      try {
+        const bytes = await downloadTelegramFile(file, token, async id =>
+          (await this.callTelegramApi('getFile', { file_id: id })).result)
+        if (!this.active || this.token !== token || !this.isAllowedSender(senderId)) return
+        params = await telegramAttachment(message, file, bytes)
+      } catch (error) {
+        if (token !== this.token) return
+        await this.sendTelegramMessage(chatId, error instanceof TelegramFileTooLarge
+          ? 'Файл превышает лимит Telegram в 20 МБ.'
+          : 'Не удалось получить файл. Попробуйте отправить его ещё раз.')
+        return
+      }
+    }
+    if (!this.active || this.token !== token || !this.isAllowedSender(senderId)) return
+    if (mapped !== this.threadIdByChatId.get(chatId)) {
+      await this.sendTelegramMessage(chatId, 'Выбран другой чат. Отправьте сообщение заново.')
+      return
+    }
     try {
-      await this.appServer.rpc('turn/start', {
-        threadId,
-        input: [{ type: 'text', text }],
-      })
+      const threadId = await this.ensureThreadForChat(chatId)
+      await this.appServer.rpc('turn/start', { threadId, ...params })
     } catch (error) {
       const message = getErrorMessage(error, 'Failed to forward message to thread')
       await this.sendTelegramMessage(chatId, `Forward failed: ${message}`)

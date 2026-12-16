@@ -19,6 +19,7 @@ import { makeThreadTitle } from '../utils/threadTitle.js'
 import { createJsonRpcLineReader } from './jsonRpcLineReader.js'
 import { handleReviewRoutes } from './reviewGit.js'
 import { handleSkillsRoutes } from './skillsRoutes.js'
+import { buildTextWithAttachments } from './turnAttachments.js'
 import { TelegramThreadBridge } from './telegramThreadBridge.js'
 import {
   getRandomFreeKey,
@@ -5273,15 +5274,6 @@ function extractLocalImagePathFromUrl(value: string): string | null {
   } catch {
     return null
   }
-}
-
-function buildTextWithAttachments(prompt: string, files: StoredQueuedMessage['fileAttachments']): string {
-  if (files.length === 0) return prompt
-  let prefix = '# Files mentioned by the user:\n'
-  for (const f of files) {
-    prefix += `\n## ${f.label}: ${f.path}\n`
-  }
-  return `${prefix}\n## My request for Codex:\n\n${prompt}\n`
 }
 
 function escapeHeartbeatXmlText(value: string): string {
