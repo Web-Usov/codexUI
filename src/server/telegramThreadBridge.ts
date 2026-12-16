@@ -1,4 +1,5 @@
 import { basename } from 'node:path'
+import { splitTelegramReplyImages, loadTelegramOutgoingImage, type TelegramReplyPart, type TelegramOutgoingImage } from './telegramOutgoingImages.js'
 import type { AsyncQuestions, AsyncRequest } from './asyncQuestions.js'
 import { TelegramQuestions } from './telegramQuestions.js'
 
@@ -54,6 +55,13 @@ export type TelegramBridgeStatus = {
   allowedUsers: number
   allowAllUsers: boolean
   lastError: string
+}
+
+type TelegramMessageOptions = {
+  replyMarkup?: unknown
+  canSend?: () => boolean
+  header?: { title: string; progress: boolean; user?: boolean }
+  media?: { parts: TelegramReplyPart[]; cache: Map<string, Promise<TelegramOutgoingImage | null>> }
 }
 
 type TelegramBotCommand = {
@@ -443,8 +451,29 @@ export class TelegramThreadBridge {
   private async sendTelegramMessage(
     chatId: number,
     text: string,
-    options: { replyMarkup?: unknown; canSend?: () => boolean; header?: { title: string; progress: boolean; user?: boolean } } = {},
+    options: TelegramMessageOptions = {},
   ): Promise<void> {
+    if (options.media) {
+      const { media, ...plainOptions } = options
+      for (const part of media.parts) {
+        if (options.canSend && !options.canSend()) return
+        if (part.type === 'text') await this.sendTelegramMessage(chatId, part.text, plainOptions)
+        else {
+          let loading = media.cache.get(part.source)
+          if (!loading) { loading = loadTelegramOutgoingImage(part.source); media.cache.set(part.source, loading) }
+          const image = await loading
+          if (options.canSend && !options.canSend()) return
+          let sent = false
+          if (image) {
+            try { sent = await this.sendImageRequest(chatId, image, part.alt, plainOptions) }
+            catch { this.lastError = 'Telegram image delivery failed' }
+          }
+          if (options.canSend && !options.canSend()) return
+          if (!sent) await this.sendTelegramMessage(chatId, `[Image unavailable] ${part.alt || 'Image'}\n${part.source}`, plainOptions)
+        }
+      }
+      return
+    }
     const chunks = splitTelegramText(text)
     if (chunks.length === 0) return
     const { header } = options
@@ -465,6 +494,37 @@ export class TelegramThreadBridge {
         await this.sendMessageRequest(chatId, plainChunk, { replyMarkup })
       }
     }
+  }
+
+  private async sendImageRequest(chatId: number, image: TelegramOutgoingImage, alt: string, options: TelegramMessageOptions): Promise<boolean> {
+    const header = options.header
+    const marker = MESSAGE_MARKERS[header?.progress ? 'progress' : 'final']
+    const caption = header
+      ? `${marker} <b>${escapeHtml(header.title.slice(0, 500).replace(/[\uD800-\uDBFF]$/u, ''))}</b>\n${escapeHtml(alt.slice(0, 500).replace(/[\uD800-\uDBFF]$/u, ''))}`
+      : escapeHtml(alt.slice(0, 1000).replace(/[\uD800-\uDBFF]$/u, ''))
+    const upload = async (method: 'sendPhoto' | 'sendDocument'): Promise<boolean> => {
+      if (options.canSend && !options.canSend()) return false
+      const field = method === 'sendPhoto' ? 'photo' : 'document'
+      let body: string | FormData
+      let headers: Record<string, string> | undefined
+      if (image.kind === 'url') {
+        body = JSON.stringify({ chat_id: chatId, [field]: image.url, caption, parse_mode: 'HTML' })
+        headers = { 'Content-Type': 'application/json' }
+      } else {
+        body = new FormData()
+        body.set('chat_id', String(chatId)); body.set('caption', caption); body.set('parse_mode', 'HTML')
+        body.set(field, image.blob, image.name)
+      }
+      const response = await fetch(this.apiUrl(method), { method: 'POST', headers, body, redirect: 'error', signal: AbortSignal.timeout(15_000) })
+      const parsed = asRecord(await response.json())
+      if (response.ok && parsed?.ok === true) return true
+      // Only a definite API rejection permits a document fallback. Network errors
+      // and timeouts are ambiguous; never upload the same image again after them.
+      if (method === 'sendPhoto' && image.kind === 'file' && parsed?.ok === false
+        && (response.status === 400 || parsed.error_code === 400)) return upload('sendDocument')
+      throw new Error('Telegram image delivery failed')
+    }
+    return upload(image.kind === 'file' && /\.(?:gif|svg)$/iu.test(image.name) ? 'sendDocument' : 'sendPhoto')
   }
 
   private async sendMessageRequest(
@@ -948,10 +1008,12 @@ export class TelegramThreadBridge {
       }
       const header = (user || this.sendProgress) && delivery.title ? { title: delivery.title, progress, user } : undefined
       if (kind === 'final') delivery.title = undefined
+      const parts = user ? [] : splitTelegramReplyImages(reply)
+      const media = parts.some(part => part.type === 'image') ? { parts, cache: new Map<string, Promise<TelegramOutgoingImage | null>>() } : undefined
       for (const chatId of chatIds) {
         const canSend = () => enabled() && delivery.chats.has(chatId)
         try {
-          await this.sendTelegramMessage(chatId, reply, { canSend, header })
+          await this.sendTelegramMessage(chatId, reply, { canSend, header, media })
         } catch {
           // A failed chat must not block other recipients or the final answer.
           this.lastError = 'Telegram message delivery failed'

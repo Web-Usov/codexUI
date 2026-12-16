@@ -184,6 +184,8 @@ For structured asynchronous questions (❓), choose an option or type an answer 
 
 In **Settings → Model for technical requests**, select the model used to generate short names for new chats. **Same as chat** uses the conversation model. The selection is saved per provider and applies to WebUI and Telegram. Naming runs once in the background after the first text prompt is accepted; it does not add a message to the conversation. Manual names are preserved. If generation fails, the initial title remains.
 
+Assistant Markdown images are delivered as Telegram photos, in order with the surrounding text. Absolute local paths and `file://` images are uploaded; HTTPS images are passed to Telegram. GIF/SVG and explicitly rejected photos are sent as documents. Files must be at most 10 MiB, with up to eight images per reply. Missing or unusable images produce a notice while the remaining text is preserved. Image syntax inside code examples and mirrored user text stays literal.
+
 Outgoing assistant messages are sent with Telegram `parse_mode=HTML` for formatting, with automatic plain-text fallback if HTML delivery fails.
 
 ---

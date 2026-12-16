@@ -1,4 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
+import { mkdtemp, writeFile, rm, unlink } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { TelegramThreadBridge } from './telegramThreadBridge'
 
 type Notification = { method: string; params: unknown }
@@ -9,12 +12,14 @@ function setup(readThreadTitle: (threadId: string) => Promise<string> = async ()
   let receive!: (updates: unknown[]) => void
   const rpc = vi.fn().mockResolvedValue({ thread: { turns: [] } })
   const send = vi.fn(async (_message: Message) => Response.json({ ok: true }))
+  const media = vi.fn(async (_method: string, _body: string | FormData) => Response.json({ ok: true }))
   vi.stubEnv('TELEGRAM_BOT_TOKEN', 'fixture')
   vi.stubEnv('TELEGRAM_ALLOWED_USER_IDS', '42')
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     if (url.endsWith('/getUpdates')) return new Promise<Response>(resolve => {
       receive = updates => resolve(Response.json({ ok: true, result: updates }))
     })
+    if (/\/(?:sendPhoto|sendDocument)$/u.test(url)) return media(url.split('/').at(-1)!, init.body as string | FormData)
     if (url.endsWith('/sendMessage')) {
       const message = JSON.parse(String(init.body))
       if (message.text !== 'Codex thread bridge went online.') return send(message)
@@ -34,7 +39,7 @@ function setup(readThreadTitle: (threadId: string) => Promise<string> = async ()
   const complete = (items: unknown[], id = 't') =>
     notify({ method: 'turn/completed', params: { threadId: 'one', turn: { id, items } } })
   const messages = () => send.mock.calls.map(([message]) => [message.chat_id, message.text])
-  return { bridge, notify, item, complete, send, messages, rpc, receive }
+  return { bridge, notify, item, complete, send, media, messages, rpc, receive }
 }
 
 const update = { type: 'agentMessage', id: 'a', phase: 'commentary', text: 'Checking' }
@@ -313,4 +318,101 @@ it('keeps only the latest twelve history rows and handles an empty thread', asyn
     [42, ['Recent history:', ...rows].join('\n\n')],
     [42, 'Thread has no message history yet.'],
   ])
+})
+
+const imageDirectories: string[] = []
+afterEach(async () => { await Promise.all(imageDirectories.splice(0).map(path => rm(path, { recursive: true, force: true }))) })
+async function replyImage(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'telegram-outgoing-')); imageDirectories.push(root)
+  const path = join(root, 'test image (42).png')
+  await writeFile(path, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64'))
+  return path
+}
+
+it('uploads an assistant image between surrounding text, with the title and alt as caption', async () => {
+  const path = await replyImage()
+  const s = setup(); s.bridge.configureProgress(true)
+  const order: string[] = []
+  s.send.mockImplementation(async message => { order.push(message.text); return Response.json({ ok: true }) })
+  s.media.mockImplementation(async (method, body) => {
+    order.push(method)
+    expect(body).toBeInstanceOf(FormData)
+    const form = body as FormData
+    expect(form.get('chat_id')).toBe('42')
+    expect(form.get('caption')).toBe('🟢 <b>Дом</b>\nThe screenshot')
+    const photo = form.get('photo') as File
+    expect(photo.name).toBe('test image (42).png')
+    expect(photo.type).toBe('image/png')
+    expect((await photo.arrayBuffer()).byteLength).toBeGreaterThan(0)
+    return Response.json({ ok: true })
+  })
+  s.complete([{ ...final, text: `Before\n![The screenshot](<${path}>)\nAfter` }]); s.complete([final])
+  await vi.waitFor(() => expect(order).toEqual(['🟢 <b>Дом</b>\nBefore', 'sendPhoto', '🟢 <b>Дом</b>\nAfter']))
+  expect(s.media).toHaveBeenCalledTimes(1)
+})
+
+it('loads each image once for multiple recipients', async () => {
+  const path = await replyImage()
+  const s = setup(); s.bridge.connectThread('one', 43)
+  s.media.mockImplementationOnce(async () => { await unlink(path); return Response.json({ ok: true }) })
+  s.complete([{ ...final, text: `![Same image](<${path}>)` }])
+  await vi.waitFor(() => expect(s.media).toHaveBeenCalledTimes(2))
+  expect(s.messages()).toEqual([])
+})
+
+it('falls back to a document only after a definite photo rejection', async () => {
+  const path = await replyImage(); const s = setup()
+  s.media.mockResolvedValueOnce(Response.json({ ok: false, error_code: 400, description: 'PHOTO_INVALID_DIMENSIONS' }))
+  s.complete([{ ...final, text: `![Chart](<${path}>)\nStill delivered` }])
+  await vi.waitFor(() => expect(s.messages()).toEqual([[42, 'Still delivered']]))
+  expect(s.media.mock.calls.map(([method]) => method)).toEqual(['sendPhoto', 'sendDocument'])
+  expect((s.media.mock.calls[1][1] as FormData).get('document')).toBeInstanceOf(Blob)
+})
+
+it('does not retry media after a timeout and preserves the remaining text', async () => {
+  const path = await replyImage(); const s = setup()
+  s.media.mockRejectedValueOnce(new DOMException('Timed out', 'TimeoutError'))
+  s.complete([{ ...final, text: `![Chart](<${path}>)\nStill delivered` }])
+  await vi.waitFor(() => expect(s.messages().at(-1)).toEqual([42, 'Still delivered']))
+  expect(s.media.mock.calls.map(([method]) => method)).toEqual(['sendPhoto'])
+  expect(s.messages()[0][1]).toContain('[Image unavailable] Chart')
+})
+
+it('reports missing files without dropping surrounding text', async () => {
+  const s = setup(); s.complete([{ ...final, text: 'Before\n![Missing](/nonexistent/telegram-image.png)\nAfter' }])
+  await vi.waitFor(() => expect(s.messages()).toHaveLength(3))
+  expect(s.media).not.toHaveBeenCalled()
+  expect(s.messages()[1][1]).toContain('[Image unavailable] Missing')
+})
+
+it('leaves literal image syntax in user prompts and code examples untouched', async () => {
+  const path = await replyImage(); const s = setup()
+  s.bridge.forwardWebMessage('one', `![User text](<${path}>)`)
+  s.complete([{ ...final, text: `Example: \`![Code](<${path}>)\`` }])
+  await flush(); expect(s.media).not.toHaveBeenCalled()
+  expect(s.messages()[0][1]).toContain('![User text]')
+})
+
+it('rechecks the mapping before a document fallback after a slow photo rejection', async () => {
+  const path = await replyImage(); const s = setup()
+  let reject!: () => void
+  s.media.mockImplementationOnce(() => new Promise(resolve => { reject = () => resolve(Response.json({ ok: false })) }))
+  s.complete([{ ...final, text: `![Image](<${path}>)\nAfter` }])
+  await vi.waitFor(() => expect(s.media).toHaveBeenCalledOnce())
+  s.bridge.connectThread('two', 42); reject(); await flush()
+  expect(s.media).toHaveBeenCalledOnce(); expect(s.messages()).toEqual([])
+})
+
+it('lets Telegram fetch an external image URL without a server-side download', async () => {
+  const s = setup(); s.complete([{ ...final, text: '![Diagram](https://example.com/image.png)' }])
+  await vi.waitFor(() => expect(s.media).toHaveBeenCalledOnce())
+  expect(JSON.parse(s.media.mock.calls[0][1] as string)).toMatchObject({ photo: 'https://example.com/image.png', caption: 'Diagram' })
+})
+
+it('does not retry a rate-limited photo as a document', async () => {
+  const path = await replyImage(); const s = setup()
+  s.media.mockResolvedValueOnce(Response.json({ ok: false, error_code: 429 }, { status: 429 }))
+  s.complete([{ ...final, text: `![Chart](<${path}>)\nAfter` }])
+  await vi.waitFor(() => expect(s.messages().at(-1)).toEqual([42, 'After']))
+  expect(s.media.mock.calls.map(([method]) => method)).toEqual(['sendPhoto'])
 })

@@ -61,3 +61,27 @@
 
 #### Rollback/Cleanup
 - Disconnect the test bot. Stop the isolated CLI and discard the test home and uploaded test files.
+
+
+### Feature: Assistant images are uploaded to Telegram
+
+#### Prerequisites
+- Use an isolated `CODEX_HOME`, a test bot/chat or local Bot API fixture, and disposable PNG/JPEG/WebP files up to 10 MiB. Keep production credentials separate.
+- Link one thread to two test chats. Keep a second thread unmapped. Use a uniquely named TestChat prompt for the browser check.
+
+#### Steps
+1. Produce an assistant reply with text, `![Screenshot](/absolute/path/screenshot.png)`, then more text and an ordinary HTTPS link. Repeat with an angle-bracket path containing spaces and parentheses, a file URL, and an HTTPS image.
+2. Repeat as a progress message with progress enabled, then as a final response with progress disabled. Send duplicate completion events in the fixture.
+3. Include literal image Markdown inside inline and fenced code, and in a user prompt forwarded from WebUI.
+4. Test a missing file, an unsupported extension, a file larger than 10 MiB, a rejected photo upload, and an upload timeout. Change the thread mapping while an upload is pending.
+5. In TestChat, inspect the actual assistant row: the image loads and the normal link has correct href, title and text. Save `output/playwright/testchat-telegram-images-cjs.png`.
+
+#### Expected results
+- Text and uploaded images arrive in their original order. Local images use multipart upload, not a local path in `sendMessage`. Captions contain the image label and, when enabled, the existing thread marker/title. HTTPS images are passed to Telegram without downloading them on the app server.
+- One completed assistant item produces one delivery per mapped chat. Image bytes are loaded once for all recipients of that reply. User text and code examples remain literal.
+- A definite photo rejection permits a document fallback; GIF/SVG use documents directly. A timeout/network ambiguity never triggers a second media upload. Missing/unusable images produce an explicit unavailable notice and do not suppress the rest of the text. A stale mapping cannot send a fallback or later parts into another thread.
+- At most eight images are uploaded per reply, each at most 10 MiB. Excess image markup stays in the text. The cache exists only for that reply. Unmapped threads produce no Telegram traffic.
+- WebUI image rendering and regular link href/title/text remain correct.
+
+#### Rollback/Cleanup
+Revert the image-delivery commit to restore text-only delivery. Stop fixture processes and discard only isolated test files/homes. No migration is required.
