@@ -166,7 +166,7 @@ Bot commands:
 
 - `/start` show quick help and thread picker
 - `/threads` list recent threads and pick one
-- `/newthread` create and map a new Codex thread for this Telegram chat
+- `/newthread` choose a local project, create one or use the default directory for a new thread
 - `/thread <threadId>` map current Telegram chat to an existing thread
 - `/current` show currently connected thread for this chat
 - `/history` show recent history for current thread
@@ -174,7 +174,11 @@ Bot commands:
 - `/whoami` show your Telegram user/chat IDs and authorization state
 - `/help` show command reference
 
-Thread links live for the current service session. If no thread is linked (including after a restart), send your message as usual. The bot asks where to send it. **Create a new thread** uses the default directory shown in the prompt. **Choose an existing thread** lists recent threads. Selecting a destination sends the original message once and connects the chat for subsequent messages. **Cancel** discards the pending message.
+Thread links live for the current service session. If no thread is linked (including after a restart), send your message as usual. The bot asks where to send it. **Create a new thread** opens the same project picker as `/newthread`. **Choose an existing thread** lists recent threads. Selecting a destination sends the original message once and connects the chat for subsequent messages. **Cancel** discards the pending message.
+
+The picker uses the WebUI workspace. Saved local folders follow the shared project order and labels. Without saved roots, projects come from non-archived threads. Use the arrows and **More projects** to browse. **Default folder** keeps the configured `TELEGRAM_DEFAULT_CWD` behavior. Choosing a project starts the thread in that folder. With `/newthread` the previous link stays in place until the new thread starts. Send the first prompt after the bot confirms the switch.
+
+To create a local project, choose **Create a project** and send one folder name. The suggested parent is the parent of the selected project, then the parent of the first listed project, with the server user's home as fallback. Use **Change folder** to enter an existing absolute parent path on the server. Review the full path and tap **Create project and thread**. Folder names and paths are form fields and never become prompts. Both clients use the same creation and registration code. An existing folder is never overwritten. When saving the first project, CodexUI keeps the project folders already visible through thread history in its workspace list.
 
 Only the sender can choose. The bot holds one pending message per chat in memory for up to 10 minutes. It waits for your choice before downloading files, transcribing voice notes or starting a turn. A second message while you are choosing gets a reminder and must be resent. After expiry or another restart, send the pending message again. While choosing, `/threads` opens the same picker. Finish or cancel the choice before using `/thread` or `/newthread`.
 

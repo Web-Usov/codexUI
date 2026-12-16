@@ -1345,7 +1345,8 @@ import { composerRecovery, type SubmissionReceipt } from './components/content/c
 import type { ComposerDraftPayload, SubmitPayload, ThreadComposerExposed } from './components/content/ThreadComposer.vue'
 import type { GitCommitFileChange, GitCommitOption, LocalDirectoryEntry, TelegramStatus, ThreadGoal, ThreadGoalStatus, ThreadTerminalQuickCommand, WorktreeBranchOption } from './api/codexGateway'
 import { getFreeModeStatus, setFreeMode, setFreeModeCustomKey, setCustomProvider } from './api/codexGateway'
-import { getPathLeafName, getPathParent, isProjectlessChatPath, normalizePathForUi } from './pathUtils.js'
+import { getPathLeafName, getPathParent, normalizePathForUi } from './pathUtils.js'
+import { projectBaseDirectory, projectFolderOptions, validProjectName } from './workspaceProjects.js'
 import { copyTextToClipboard } from './utils/clipboard'
 
 const ThreadConversation = defineAsyncComponent(() => import('./components/content/ThreadConversation.vue'))
@@ -2046,27 +2047,6 @@ function hasDuplicateFolderLeaf(path: string, knownPaths: string[]): boolean {
   })
 }
 
-function getFolderOptionLabel(path: string, fallbackLabel = ''): string {
-  const normalizedPath = normalizePathForUi(path).trim()
-  const explicitLabel = fallbackLabel.trim()
-  if (explicitLabel) return explicitLabel
-  const leafName = getPathLeafName(normalizedPath)
-  const knownPaths = [
-    ...workspaceRootOptionsState.value.order,
-    ...projectGroups.value.map((group) => group.threads[0]?.cwd?.trim() ?? '').filter(Boolean),
-  ]
-  return hasDuplicateFolderLeaf(normalizedPath, knownPaths) ? normalizedPath : leafName
-}
-
-function getOrderedWorkspaceRootOptions(): string[] {
-  const savedRoots = new Set(workspaceRootOptionsState.value.order)
-  const orderedRoots = workspaceRootOptionsState.value.projectOrder.filter((item) => savedRoots.has(item))
-  for (const rootPath of workspaceRootOptionsState.value.order) {
-    if (!orderedRoots.includes(rootPath)) orderedRoots.push(rootPath)
-  }
-  return orderedRoots
-}
-
 function getProjectOrderNameForPath(path: string): string {
   const normalizedPath = normalizePathForUi(path).trim()
   const knownPaths = [
@@ -2095,40 +2075,14 @@ function resolveWorkspaceRootCwd(projectName: string): string {
   return ''
 }
 
-const newThreadFolderOptions = computed(() => {
-  const options: Array<{ value: string; label: string }> = []
-  const seenCwds = new Set<string>()
-
-  for (const cwdRaw of getOrderedWorkspaceRootOptions()) {
-    const cwd = cwdRaw.trim()
-    if (!cwd || seenCwds.has(cwd)) continue
-    seenCwds.add(cwd)
-    options.push({
-      value: cwd,
-      label: getFolderOptionLabel(cwd, workspaceRootOptionsState.value.labels[cwd]),
-    })
-  }
-
-  for (const group of projectGroups.value) {
-    const cwd = group.threads[0]?.cwd?.trim() ?? ''
-    if (!cwd || seenCwds.has(cwd) || isProjectlessChatPath(cwd)) continue
-    seenCwds.add(cwd)
-    options.push({
-      value: cwd,
-      label: getFolderOptionLabel(cwd, projectDisplayNameById.value[group.projectName]),
-    })
-  }
-
-  const selectedCwd = newThreadCwd.value.trim()
-  if (selectedCwd && !seenCwds.has(selectedCwd)) {
-    options.unshift({
-      value: selectedCwd,
-      label: getFolderOptionLabel(selectedCwd),
-    })
-  }
-
-  return options
-})
+const newThreadFolderOptions = computed(() => projectFolderOptions(
+  workspaceRootOptionsState.value,
+  projectGroups.value.map(group => ({
+    value: group.threads[0]?.cwd ?? '',
+    label: projectDisplayNameById.value[group.projectName] ?? '',
+  })),
+  newThreadCwd.value,
+))
 const isNewThreadCwdGitRepo = computed(() => {
   const cwd = newThreadCwd.value.trim()
   return cwd ? gitRepoStatusByCwd.value[cwd] === true : false
@@ -2165,12 +2119,7 @@ const isCreateFolderNameValid = computed(() => {
 const canCreateFolder = computed(() => {
   return isCreateFolderNameValid.value && createFolderParentPath.value.trim().length > 0 && !existingFolderError.value
 })
-const isProjectNameDraftValid = computed(() => {
-  const draft = projectNameDraft.value.trim()
-  if (!draft) return false
-  if (draft === '.' || draft === '..') return false
-  return !/[\\/]/u.test(draft)
-})
+const isProjectNameDraftValid = computed(() => validProjectName(projectNameDraft.value))
 const canSubmitProjectSetup = computed(() => {
   const baseDir = projectSetupBaseDir.value.trim()
   if (!baseDir) return false
@@ -3952,13 +3901,7 @@ async function createProjectFromSetupModal(): Promise<string> {
   if (!isProjectNameDraftValid.value) {
     throw new Error('Enter a single project folder name.')
   }
-  const targetPath = normalizeAbsolutePath(joinPath(baseDir, normalizedProjectName))
-  if (!targetPath) return ''
-
-  return openProjectRoot(targetPath, {
-    createIfMissing: true,
-    label: '',
-  })
+  return openProjectRoot(baseDir, { newFolderName: normalizedProjectName })
 }
 
 async function cloneGithubRepositoryFromSetupModal(): Promise<string> {
@@ -4249,11 +4192,7 @@ async function refreshDefaultProjectName(): Promise<void> {
 }
 
 function getProjectBaseDirectory(): string {
-  const selected = newThreadCwd.value.trim()
-  if (selected) return getPathParent(selected)
-  const first = newThreadFolderOptions.value[0]?.value?.trim() ?? ''
-  if (first) return getPathParent(first)
-  return homeDirectory.value.trim()
+  return projectBaseDirectory(newThreadCwd.value, newThreadFolderOptions.value, homeDirectory.value)
 }
 
 async function loadHomeDirectory(): Promise<void> {

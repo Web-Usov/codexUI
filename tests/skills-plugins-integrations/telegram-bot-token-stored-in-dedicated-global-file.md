@@ -100,8 +100,8 @@ Revert the rich-message change to restore separate text and photo messages. Stop
 - Use a disposable Codex home, an existing named thread, a test default directory, two allowed senders and a Telegram test chat or Bot API fixture. Use a local scripted model for isolated checks. Keep production credentials separate.
 
 #### Steps
-1. Restart the bridge and app-server. Before opening the saved thread in a browser, send a unique text from Telegram. Check the directory shown and the thread count. Tap **Choose an existing thread**, select the named thread and tap again. Send a second prompt.
-2. Restart and send a different text. Choose **Create a new thread**. Check the thread directory and turns. Repeat with a photo without a caption, a document with a caption and a voice note.
+1. Restart the bridge and app-server. Before opening the saved thread in a browser, send a unique text from Telegram. Check the destination menu and the thread count. Tap **Choose an existing thread**, select the named thread and tap again. Send a second prompt.
+2. Restart and send a different text. Choose **Create a new thread**, then **Default folder**. Check the thread directory and turns. Repeat with a photo without a caption, a document with a caption and a voice note.
 3. Restart, send a prompt, then send another before choosing. Try to choose as the second sender. Cancel as the first sender and try the old buttons. Repeat after ten minutes, a restart and an allowlist change.
 4. Test an empty list and a failed list request. Repeat with a Russian Telegram client and an English one. With no pending message, verify normal /threads, /thread and /newthread behavior.
 
@@ -112,3 +112,23 @@ Revert the rich-message change to restore separate text and photo messages. Stop
 
 #### Rollback/Cleanup
 - Stop the isolated processes and discard test homes and files. No persistent bindings or pending messages need migration.
+
+### Feature: Shared WebUI and Telegram project selection
+
+#### Prerequisites
+Use a disposable home, a writable parent with two folders, two allowed Telegram senders and a test bot or Bot API fixture. Start with one non-archived thread and no saved roots. For isolated tests use a local model fixture and no production credentials.
+
+#### Steps
+1. Send a prompt without a linked thread. Choose **Create a new thread** and the project inferred from history. Tap again. Check the thread directory and the original prompt in WebUI.
+2. In WebUI create a new local project. In Telegram send `/newthread`, cancel and send another prompt. Repeat and select the WebUI project. Send a follow-up and inspect the new thread.
+3. Use `/newthread` and **Create a project**. Try `../other`, an existing name and a valid name with spaces. Change the parent to the other folder. Review the full path, try a stale button and a second sender, then confirm as the author. Check the folder and the WebUI sidebar before and after reload.
+4. Repeat with a voice note as the initial unlinked message. Cancel during name entry and test expiration. Try changing the linked chat in WebUI while choosing. Remove a displayed project, then try selecting it. Check both English and Russian menus.
+5. Check saved roots with duplicate names, labels, more than seven entries and a remote project. With no saved roots, check history pagination beyond 100 threads. Inspect the WebUI picker in both themes.
+
+#### Expected results
+- Both clients use the same local projects, order, suggested parent and folder validation. No remote project ID or projectless chat is offered as a local directory. Old projects remain visible after the first creation.
+- Only a confirmed new project creates a directory. Cancellation preserves the previous link. No existing directory is overwritten. Failed and stale choices never silently start a thread in another directory.
+- A command creates no turn. A pending prompt or recording goes to the chosen thread once. Neither names nor parent paths become user prompts.
+
+#### Rollback/Cleanup
+Stop the isolated processes and discard only the test home and test folders. Reverting the feature leaves ordinary WebUI projects and threads intact. No Telegram project store needs migration.
