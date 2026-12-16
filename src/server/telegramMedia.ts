@@ -62,7 +62,7 @@ export async function downloadTelegramFile(
 export async function telegramAttachment(
   message: TelegramMedia, file: FileInfo, data: Buffer,
 ): Promise<Record<string, unknown>> {
-  const name = basename((file.file_name ?? '').replaceAll('\\', '/'))
+  const name = basename((file.file_name ?? '').replace(/\\/g, '/'))
     .replace(/[^\p{L}\p{N}._() -]/gu, '_').replace(/^[. ]+/, '').trim()
   const fallback = message.photo ? 'photo.jpg' : message.video ? 'video.mp4' : message.audio ? 'audio.mp3' : 'file'
   const label = name && Buffer.byteLength(name) <= 240 ? name : fallback
