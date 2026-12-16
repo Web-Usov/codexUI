@@ -3645,3 +3645,17 @@ export async function uploadFile(file: File): Promise<string | null> {
     clearTimeout(timeoutId)
   }
 }
+
+export async function getTechnicalModelPreferences(): Promise<Record<string, string>> {
+  const response = await fetch('/codex-api/preferences/technical-model')
+  const payload = await response.json()
+  if (!response.ok) throw new Error(payload.error || 'Could not load technical model')
+  return payload.data.models
+}
+
+export async function saveTechnicalModelPreference(provider: string, model: string): Promise<void> {
+  const response = await fetch('/codex-api/preferences/technical-model', {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ provider, model }),
+  })
+  if (!response.ok) throw new Error('Could not save technical model')
+}

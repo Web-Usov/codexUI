@@ -1255,8 +1255,7 @@ describe('provider model selection', () => {
     await state.refreshAll({ includeSelectedThreadMessages: false, awaitAncillaryRefreshes: true })
     await state.sendMessageToNewThread('hi', '/tmp/project')
 
-    expect(gatewayMocks.persistThreadTitle).toHaveBeenCalledWith('codex-thread', 'Hi')
-    expect(gatewayMocks.persistThreadTitle).toHaveBeenCalledTimes(1)
+    expect(gatewayMocks.persistThreadTitle).not.toHaveBeenCalled()
     expect(gatewayMocks.startThread).toHaveBeenCalledWith('/tmp/project', 'gpt-5.5')
     expect(gatewayMocks.startThreadTurn).toHaveBeenCalledWith(
       'codex-thread',

@@ -301,6 +301,23 @@
                   @update:model-value="onProviderChange"
                 />
               </div>
+              <div class="sidebar-settings-row sidebar-settings-row--select sidebar-settings-technical-model" :title="t('Used for new chat titles. Runs separately from the conversation.')">
+                <span class="sidebar-settings-label">{{ t('Model for technical requests') }}</span>
+                <ComposerDropdown
+                  class="sidebar-settings-provider-dropdown"
+                  :model-value="technicalModelByProvider[activeProviderId] || ''"
+                  :options="technicalModelOptions"
+                  :placeholder="t('Same as chat')"
+                  :disabled="technicalModelLoading || technicalModelSaving || !activeProviderId"
+                  :enable-search="true"
+                  :search-placeholder="t('Search models...')"
+                  menu-align="end"
+                  @update:model-value="onTechnicalModelChange"
+                />
+              </div>
+              <div v-if="technicalModelError" class="sidebar-settings-row sidebar-settings-error" role="alert">
+                {{ t(technicalModelError) }}
+              </div>
               <div v-if="providerError" class="sidebar-settings-row sidebar-settings-error">
                 <span>{{ providerError }}</span>
                 <a class="visible-error-feedback" :href="feedbackMailto" @click="prepareFeedbackLink($event, providerError)">{{ t('Send feedback') }}</a>
@@ -1299,6 +1316,9 @@ import {
   completeCodexLogin,
   createLocalDirectory,
   getFirstLaunchPluginsCardPreference,
+  getTechnicalModelPreferences,
+  getAvailableModelIds,
+  saveTechnicalModelPreference,
   getHomeDirectory,
   getTelegramConfig,
   getProjectRootSuggestion,
@@ -1519,6 +1539,8 @@ const {
   selectedThreadId,
   availableCollaborationModes,
   availableModelIds,
+  activeProviderId,
+  availableModelProviderId,
   availableModelMetadata,
   availableModelReasoningMetadata,
   selectedCollaborationMode,
@@ -1750,6 +1772,42 @@ const freeModeCustomKeyMasked = ref<string | null>(null)
 const freeModeCustomKeySaving = ref(false)
 const providerError = ref('')
 const selectedProvider = ref<'codex' | 'openrouter' | 'opencode-zen' | 'custom'>('codex')
+const technicalModelByProvider = ref<Record<string, string>>({})
+const technicalModelLoading = ref(true)
+const technicalModelSaving = ref(false)
+const technicalModelError = ref('')
+const technicalModelCatalog = ref<{ provider: string; ids: string[] } | null>(null)
+const technicalModelOptions = computed(() => {
+  const ids = [...(availableModelProviderId.value === activeProviderId.value ? availableModelIds.value
+    : technicalModelCatalog.value?.provider === activeProviderId.value ? technicalModelCatalog.value.ids : [])]
+  const saved = technicalModelByProvider.value[activeProviderId.value]
+  if (saved && !ids.includes(saved)) ids.unshift(saved)
+  return [{ value: '', label: t('Same as chat') }, ...ids.map(id => ({ value: id, label: id }))]
+})
+async function loadTechnicalModelPreferences(): Promise<void> {
+  technicalModelLoading.value = true
+  try {
+    technicalModelByProvider.value = await getTechnicalModelPreferences()
+    const provider = activeProviderId.value
+    if (provider && availableModelProviderId.value !== provider) {
+      technicalModelCatalog.value = { provider, ids: await getAvailableModelIds({ providerId: provider }) }
+    }
+    technicalModelError.value = ''
+  } catch { technicalModelError.value = 'Could not load technical model' }
+  finally { technicalModelLoading.value = false }
+}
+async function onTechnicalModelChange(model: string): Promise<void> {
+  const provider = activeProviderId.value
+  technicalModelSaving.value = true
+  try {
+    await saveTechnicalModelPreference(provider, model)
+    technicalModelByProvider.value = { ...technicalModelByProvider.value, [provider]: model }
+    technicalModelError.value = ''
+  } catch { technicalModelError.value = 'Could not save technical model' }
+  finally { technicalModelSaving.value = false }
+}
+watch([isSettingsOpen, activeProviderId], ([open]) => { if (open) void loadTechnicalModelPreferences() })
+
 const providerDropdownOptions = computed(() => [
   { value: 'codex', label: t('Codex') },
   { value: 'openrouter', label: t('OpenRouter') },

@@ -16,6 +16,7 @@ import { buildAppServerArgs } from './appServerRuntimeConfig.js'
 import { callRpcWithRateLimitDecodeRecovery } from './rateLimitDecodeRecovery.js'
 import { normalizeReasoningEffort } from '../utils/reasoningEffort.js'
 import { makeThreadTitle } from '../utils/threadTitle.js'
+import { TechnicalTitles, readTechnicalModels, saveTechnicalModel } from './technicalTasks.js'
 import { createJsonRpcLineReader } from './jsonRpcLineReader.js'
 import { handleReviewRoutes } from './reviewGit.js'
 import { handleSkillsRoutes } from './skillsRoutes.js'
@@ -5969,6 +5970,14 @@ const MERGEABLE_ITEM_TYPES = new Set([
 ])
 
 class AppServerProcess {
+  private readonly technicalTitles: TechnicalTitles | null
+  constructor(technicalWorker = false) {
+    this.technicalTitles = technicalWorker ? null : new TechnicalTitles({
+      preferencesPath: () => join(getCodexHomeDir(), 'technical-models.json'),
+      createWorker: () => new AppServerProcess(true),
+      apply: (threadId, title) => this.call('thread/name/set', { threadId, name: title }),
+    })
+  }
   private process: ChildProcessWithoutNullStreams | null = null
   private initialized = false
   private initializePromise: Promise<void> | null = null
@@ -6124,6 +6133,9 @@ class AppServerProcess {
   }
 
   private emitNotification(notification: { method: string; params: unknown }): void {
+    if (notification.method === 'thread/name/updated') {
+      this.technicalTitles?.observe('thread/name/set', notification.params, null)
+    }
     this.asyncQuestions.observe(notification)
     this.recordStreamEvent(notification)
     this.captureItemFromNotification(notification)
@@ -6459,7 +6471,13 @@ class AppServerProcess {
   async rpc(method: string, params: unknown): Promise<unknown> {
     this.disposeIfConfigChanged()
     await this.ensureInitialized()
-    return this.call(method, params)
+    // Cancel pending automatic names before a manual rename can race their completion.
+    if (method === 'thread/name/set' || method === 'thread/archive' || method === 'thread/delete') {
+      this.technicalTitles?.observe(method, params, null)
+    }
+    const result = await this.call(method, params)
+    this.technicalTitles?.observe(method, params, result)
+    return result
   }
 
   onNotification(listener: (value: { method: string; params: unknown }) => void): () => void {
@@ -6506,6 +6524,7 @@ class AppServerProcess {
   }
 
   dispose(): void {
+    this.technicalTitles?.dispose()
     if (!this.process) return
 
     const proc = this.process
@@ -8973,6 +8992,21 @@ export function createCodexBridgeMiddleware(): CodexBridgeMiddleware {
         } catch (error) {
           setJson(res, 400, { error: getErrorMessage(error, 'Failed to remove prompt') })
         }
+        return
+      }
+
+      if (url.pathname === '/codex-api/preferences/technical-model' && (req.method === 'GET' || req.method === 'PUT')) {
+        const path = join(getCodexHomeDir(), 'technical-models.json')
+        if (req.method === 'PUT') {
+          const body = asRecord(await readJsonBody(req))
+          if (typeof body?.provider !== 'string' || !body.provider.trim() || body.provider.length > 200
+            || typeof body.model !== 'string' || body.model.length > 200 || /[\r\n]/u.test(body.model)) {
+            setJson(res, 400, { error: 'Invalid technical model preference' })
+            return
+          }
+          await saveTechnicalModel(path, body.provider.trim(), body.model.trim())
+        }
+        setJson(res, 200, { data: await readTechnicalModels(path) })
         return
       }
 

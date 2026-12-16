@@ -180,6 +180,8 @@ A linked chat also receives accepted WebUI prompts (🔵), including queued prom
 
 For structured asynchronous questions (❓), choose an option or type an answer above the WebUI composer and press **Send**. In Telegram, tap an inline option or use **Reply** on the question to type your answer. Multiple questions are asked in sequence in Telegram. The first complete response from either client goes to the running turn. The controls expire when the turn ends. Ordinary messages and permission approvals are separate.
 
+In **Settings → Model for technical requests**, select the model used to generate short names for new chats. **Same as chat** uses the conversation model. The selection is saved per provider and applies to WebUI and Telegram. Naming runs once in the background after the first text prompt is accepted; it does not add a message to the conversation. Manual names are preserved. If generation fails, the initial title remains.
+
 Outgoing assistant messages are sent with Telegram `parse_mode=HTML` for formatting, with automatic plain-text fallback if HTML delivery fails.
 
 ---

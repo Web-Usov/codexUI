@@ -5135,7 +5135,9 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
       const title = makeThreadTitle(nextText) || makeThreadTitle(fileAttachments[0]?.label ?? '') || t('Image')
       if (!threadTitleById.value[threadId]) {
         threadTitleById.value = { ...threadTitleById.value, [threadId]: title }
-        void persistThreadTitle(threadId, title)
+        // Text titles are temporary; the server persists their semantic replacement.
+        // File-only chats have no text to summarize, so keep their filename fallback.
+        if (!nextText) void persistThreadTitle(threadId, title)
       }
       insertOptimisticThread(threadId, targetCwd, nextText || title)
       appendOptimisticUserMessage(threadId, nextText, imageUrls, skills, fileAttachments)
@@ -5801,6 +5803,8 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
     selectedThreadId,
     availableCollaborationModes,
     availableModelIds,
+    activeProviderId,
+    availableModelProviderId: computed(() => reasoningCatalog.value.providerId),
     availableModelMetadata,
     availableModelReasoningMetadata,
     selectedCollaborationMode,

@@ -5,6 +5,12 @@ export type UiLanguage = 'en' | 'zh-CN' | 'ru'
 const UI_LANGUAGE_STORAGE_KEY = 'codex-web-local.ui-language.v1'
 
 const zhCN: Record<string, string> = {
+  'Model for technical requests': '技术请求模型',
+  'Same as chat': '与聊天相同',
+  'Used for new chat titles. Runs separately from the conversation.': '用于新聊天标题，独立于对话运行。',
+  'Could not load technical model': '无法加载技术请求模型',
+  'Could not save technical model': '无法保存技术请求模型',
+
   'Clear the input before editing a queued message.': '请先清空输入框，再编辑排队消息。',
   'Attachments': '附件',
   'Clear the input before restoring.': '请先清空输入框。',
@@ -466,6 +472,12 @@ const zhCN: Record<string, string> = {
 }
 
 const ru: Record<string, string> = {
+  'Model for technical requests': 'Модель для технических запросов',
+  'Same as chat': 'Как в чате',
+  'Used for new chat titles. Runs separately from the conversation.': 'Для названий новых чатов. Работает отдельно от диалога.',
+  'Could not load technical model': 'Не удалось загрузить модель для технических запросов',
+  'Could not save technical model': 'Не удалось сохранить модель для технических запросов',
+
   'Clear the input before editing a queued message.': 'Чтобы изменить сообщение в очереди, освободите поле ввода.',
   'Attachments': 'Вложения',
   'Clear the input before restoring.': 'Чтобы восстановить сообщение, освободите поле ввода.',
