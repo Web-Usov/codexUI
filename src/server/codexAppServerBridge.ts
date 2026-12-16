@@ -4951,6 +4951,7 @@ let sessionIndexThreadTitleCacheState: SessionIndexThreadTitleCacheState = {
 }
 
 type TelegramBridgeConfigState = {
+  sendProgress: boolean
   botToken: string
   chatIds: number[]
   allowedUserIds: Array<number | '*'>
@@ -5646,7 +5647,7 @@ async function rollbackCreatedWorktree(
 
 function normalizeTelegramBridgeConfig(value: unknown): TelegramBridgeConfigState {
   const record = asRecord(value)
-  if (!record) return { botToken: '', chatIds: [], allowedUserIds: [] }
+  if (!record) return { botToken: '', chatIds: [], allowedUserIds: [], sendProgress: false }
   const botToken = typeof record.botToken === 'string' ? record.botToken.trim() : ''
   const rawChatIds = Array.isArray(record.chatIds) ? record.chatIds : []
   const chatIds = Array.from(new Set(rawChatIds
@@ -5669,7 +5670,7 @@ function normalizeTelegramBridgeConfig(value: unknown): TelegramBridgeConfigStat
   const allowedUserIds: Array<number | '*'> = allowAllUsers
     ? ['*' as const, ...normalizedAllowedUserIds]
     : normalizedAllowedUserIds
-  return { botToken, chatIds, allowedUserIds }
+  return { botToken, chatIds, allowedUserIds, sendProgress: record.sendProgress === true }
 }
 
 async function readTelegramBridgeConfig(): Promise<TelegramBridgeConfigState> {
@@ -5679,36 +5680,39 @@ async function readTelegramBridgeConfig(): Promise<TelegramBridgeConfigState> {
     const payload = asRecord(JSON.parse(raw)) ?? {}
     return normalizeTelegramBridgeConfig(payload)
   } catch {
-    return { botToken: '', chatIds: [], allowedUserIds: [] }
+    return { botToken: '', chatIds: [], allowedUserIds: [], sendProgress: false }
   }
 }
 
 async function writeTelegramBridgeConfig(nextState: TelegramBridgeConfigState): Promise<void> {
   const normalized = normalizeTelegramBridgeConfig(nextState)
   const telegramConfigPath = getTelegramBridgeConfigPath()
-  await writeFile(telegramConfigPath, JSON.stringify({
-    botToken: normalized.botToken,
-    chatIds: normalized.chatIds,
-    allowedUserIds: normalized.allowedUserIds,
-  }), 'utf8')
+  await writeFile(telegramConfigPath, JSON.stringify(normalized), 'utf8')
 }
 
 let telegramBridgeConfigMutation: Promise<void> = Promise.resolve()
+
+// Chat discovery and settings saves both replace the same file.
+function mutateTelegramConfig(update: (current: TelegramBridgeConfigState) => TelegramBridgeConfigState | void): Promise<void> {
+  const mutation = telegramBridgeConfigMutation.then(async () => {
+    const next = update(await readTelegramBridgeConfig())
+    if (next) await writeTelegramBridgeConfig(next)
+  })
+  telegramBridgeConfigMutation = mutation.catch(() => {})
+  return mutation
+}
 
 function rememberTelegramChatId(chatId: number): Promise<void> {
   const normalizedChatId = Math.trunc(chatId)
   if (!Number.isFinite(normalizedChatId)) return Promise.resolve()
 
-  telegramBridgeConfigMutation = telegramBridgeConfigMutation.then(async () => {
-    const current = await readTelegramBridgeConfig()
+  return mutateTelegramConfig((current) => {
     if (current.chatIds.includes(normalizedChatId)) return
-    const next = {
+    return {
       ...current,
       chatIds: [normalizedChatId, ...current.chatIds].slice(0, 50),
     }
-    await writeTelegramBridgeConfig(next)
   })
-  return telegramBridgeConfigMutation
 }
 
 async function readJsonBody(req: IncomingMessage): Promise<unknown> {
@@ -7028,13 +7032,15 @@ export function createCodexBridgeMiddleware(): CodexBridgeMiddleware {
     }
     return threadSearchIndexPromise
   }
+  function applyTelegramConfig(config: TelegramBridgeConfigState): void {
+    if (!config.botToken) return
+    telegramBridge.configureToken(config.botToken)
+    telegramBridge.configureAllowedUserIds(config.allowedUserIds)
+    telegramBridge.configureProgress(config.sendProgress)
+    telegramBridge.start()
+  }
   void readTelegramBridgeConfig()
-    .then((config) => {
-      if (!config.botToken) return
-      telegramBridge.configureToken(config.botToken)
-      telegramBridge.configureAllowedUserIds(config.allowedUserIds)
-      telegramBridge.start()
-    })
+    .then(applyTelegramConfig)
     .catch(() => {})
 
   const middleware = async (req: IncomingMessage, res: ServerResponse, next: () => void) => {
@@ -9088,21 +9094,15 @@ export function createCodexBridgeMiddleware(): CodexBridgeMiddleware {
         const config = normalizeTelegramBridgeConfig({
           botToken,
           allowedUserIds: rawAllowedUserIds,
+          sendProgress: payload?.sendProgress,
         })
         if (config.allowedUserIds.length === 0) {
           setJson(res, 400, { error: 'At least one allowed Telegram user ID is required' })
           return
         }
 
-        telegramBridge.configureToken(config.botToken)
-        telegramBridge.configureAllowedUserIds(config.allowedUserIds)
-        telegramBridge.start()
-        const existingConfig = await readTelegramBridgeConfig()
-        await writeTelegramBridgeConfig({
-          botToken: config.botToken,
-          chatIds: existingConfig.chatIds,
-          allowedUserIds: config.allowedUserIds,
-        })
+        await mutateTelegramConfig(({ chatIds }) => ({ ...config, chatIds }))
+        applyTelegramConfig(config)
         setJson(res, 200, { ok: true })
         return
       }
@@ -9113,6 +9113,7 @@ export function createCodexBridgeMiddleware(): CodexBridgeMiddleware {
           data: {
             botToken: config.botToken,
             allowedUserIds: config.allowedUserIds,
+            sendProgress: config.sendProgress,
           },
         })
         return

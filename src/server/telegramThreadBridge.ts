@@ -196,6 +196,36 @@ function splitTelegramText(text: string, maxLength = TELEGRAM_MESSAGE_MAX_LENGTH
   return chunks
 }
 
+function isProgressPhase(phase: unknown): boolean {
+  return phase === 'commentary' || phase === 'partial_answer'
+}
+
+function visibleAgentText(item: Record<string, unknown> | null): string {
+  if (item?.type !== 'agentMessage' || typeof item.text !== 'string') return ''
+  const display = asRecord(asRecord(item.moderation)?.display)
+  if (display && display.mode !== 'show') return ''
+  return item.text.trim()
+}
+
+function finalReply(turn: Record<string, unknown> | null): string {
+  const items = Array.isArray(turn?.items) ? turn.items : []
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = asRecord(items[index])
+    if (item?.type !== 'agentMessage' || isProgressPhase(item.phase)) continue
+    // Older providers omit phase. Only consider these messages at turn completion.
+    return visibleAgentText(item)
+  }
+  return ''
+}
+
+type ThreadDelivery = {
+  chats: Set<number>
+  progressTurnId: string
+  progressIds: Set<string>
+  completedTurnId: string
+  pending: Promise<void>
+}
+
 export class TelegramThreadBridge {
   private token: string
   private readonly appServer: AppServerLike
@@ -203,8 +233,8 @@ export class TelegramThreadBridge {
   private allowAllUsers = false
   private allowedUserIds = new Set<number>()
   private readonly threadIdByChatId = new Map<number, string>()
-  private readonly chatIdsByThreadId = new Map<string, Set<number>>()
-  private readonly lastForwardedTurnByThreadId = new Map<string, string>()
+  private readonly deliveryByThreadId = new Map<string, ThreadDelivery>()
+  private sendProgress = false
   private active = false
   private pollingTask: Promise<void> | null = null
   private nextUpdateOffset = 0
@@ -231,7 +261,7 @@ export class TelegramThreadBridge {
     void this.notifyOnlineForKnownChats().catch(() => {})
     this.pollingTask = this.pollLoop()
     this.appServer.onNotification((notification) => {
-      void this.handleNotification(notification).catch(() => {})
+      this.handleNotification(notification)
     })
   }
 
@@ -294,11 +324,15 @@ export class TelegramThreadBridge {
       configured: this.token.length > 0,
       active: this.active,
       mappedChats: this.threadIdByChatId.size,
-      mappedThreads: this.chatIdsByThreadId.size,
+      mappedThreads: this.deliveryByThreadId.size,
       allowedUsers: this.allowedUserIds.size,
       allowAllUsers: this.allowAllUsers,
       lastError: this.lastError,
     }
+  }
+
+  configureProgress(enabled: boolean): void {
+    this.sendProgress = enabled
   }
 
   configureAllowedUserIds(allowedUserIds: unknown): void {
@@ -335,18 +369,21 @@ export class TelegramThreadBridge {
   private async sendTelegramMessage(
     chatId: number,
     text: string,
-    options: { replyMarkup?: unknown } = {},
+    options: { replyMarkup?: unknown; canSend?: () => boolean } = {},
   ): Promise<void> {
     const chunks = splitTelegramText(text)
     if (chunks.length === 0) return
 
     for (let index = 0; index < chunks.length; index += 1) {
+      if (options.canSend && !options.canSend()) return
       const chunk = chunks[index]
       const replyMarkup = index === 0 ? options.replyMarkup : undefined
       const htmlChunk = renderMarkdownToTelegramHtml(chunk)
       try {
         await this.sendMessageRequest(chatId, htmlChunk, { replyMarkup, parseMode: 'HTML' })
-      } catch {
+      } catch (error) {
+        if (error instanceof Error && error.name === 'TimeoutError') throw error
+        if (options.canSend && !options.canSend()) return
         await this.sendMessageRequest(chatId, chunk, { replyMarkup })
       }
     }
@@ -377,6 +414,7 @@ export class TelegramThreadBridge {
   private async callTelegramApi(method: string, payload: Record<string, unknown>): Promise<Record<string, unknown>> {
     const response = await fetch(this.apiUrl(method), {
       method: 'POST',
+      signal: method === 'sendMessage' ? AbortSignal.timeout(15_000) : undefined,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     })
@@ -654,16 +692,20 @@ export class TelegramThreadBridge {
   private bindChatToThread(chatId: number, threadId: string): void {
     const previousThreadId = this.threadIdByChatId.get(chatId)
     if (previousThreadId && previousThreadId !== threadId) {
-      const previousSet = this.chatIdsByThreadId.get(previousThreadId)
-      previousSet?.delete(chatId)
-      if (previousSet && previousSet.size === 0) {
-        this.chatIdsByThreadId.delete(previousThreadId)
-      }
+      const previous = this.deliveryByThreadId.get(previousThreadId)
+      previous?.chats.delete(chatId)
+      if (!previous?.chats.size) this.deliveryByThreadId.delete(previousThreadId)
     }
     this.threadIdByChatId.set(chatId, threadId)
-    const chatIds = this.chatIdsByThreadId.get(threadId) ?? new Set<number>()
-    chatIds.add(chatId)
-    this.chatIdsByThreadId.set(threadId, chatIds)
+    const delivery = this.deliveryByThreadId.get(threadId) ?? {
+      chats: new Set<number>(),
+      progressTurnId: '',
+      progressIds: new Set<string>(),
+      completedTurnId: '',
+      pending: Promise.resolve(),
+    }
+    delivery.chats.add(chatId)
+    this.deliveryByThreadId.set(threadId, delivery)
   }
 
   private extractThreadId(notification: { method: string; params: unknown }): string {
@@ -686,42 +728,65 @@ export class TelegramThreadBridge {
     return turnId
   }
 
-  private async handleNotification(notification: { method: string; params: unknown }): Promise<void> {
-    if (notification.method !== 'turn/completed') return
+  private handleNotification(notification: { method: string; params: unknown }): void {
+    const progress = notification.method === 'item/completed'
+    if (!this.active || (progress && !this.sendProgress)) return
+    if (!progress && notification.method !== 'turn/completed') return
     const threadId = this.extractThreadId(notification)
-    if (!threadId) return
-    const chatIds = this.chatIdsByThreadId.get(threadId)
-    if (!chatIds || chatIds.size === 0) return
+    const delivery = this.deliveryByThreadId.get(threadId)
+    if (!delivery) return
 
     const turnId = this.extractTurnId(notification)
-    const lastForwardedTurnId = this.lastForwardedTurnByThreadId.get(threadId)
-    if (turnId && lastForwardedTurnId === turnId) return
+    if (turnId && delivery.completedTurnId === turnId) return
+    const params = asRecord(notification.params)
+    let text: string
+    if (progress) {
+      const item = asRecord(params?.item)
+      if (!turnId || !isProgressPhase(item?.phase) || typeof item?.id !== 'string' || !item.id) return
+      text = visibleAgentText(item)
+      if (!text) return
+      if (delivery.progressTurnId !== turnId) {
+        delivery.progressTurnId = turnId
+        delivery.progressIds.clear()
+      }
+      if (delivery.progressIds.has(item.id)) return
+      delivery.progressIds.add(item.id)
+    } else {
+      delivery.completedTurnId = turnId
+      delivery.progressIds.clear()
+      text = finalReply(asRecord(params?.turn))
+    }
 
-    const assistantReply = await this.readLatestAssistantMessage(threadId)
-    if (!assistantReply) return
-    for (const chatId of chatIds) {
-      await this.sendTelegramMessage(chatId, assistantReply)
-    }
-    if (turnId) {
-      this.lastForwardedTurnByThreadId.set(threadId, turnId)
-    }
+    // Snapshot recipients at event time. Serialize complete messages (including
+    // chunks) so a slow progress send cannot arrive after the final answer.
+    const chatIds = [...delivery.chats]
+    const token = this.token
+    const enabled = () => this.active && this.token === token && (!progress || this.sendProgress)
+    delivery.pending = delivery.pending.then(async () => {
+      if (!enabled()) return
+      const reply = text || await this.readAssistantReply(threadId, turnId)
+      if (!reply) return
+      for (const chatId of chatIds) {
+        const canSend = () => enabled() && delivery.chats.has(chatId)
+        try {
+          await this.sendTelegramMessage(chatId, reply, { canSend })
+        } catch {
+          // A failed chat must not block other recipients or the final answer.
+          this.lastError = 'Telegram message delivery failed'
+        }
+      }
+    }).catch(() => {
+      this.lastError = 'Failed to read the completed reply'
+    })
   }
 
-  private async readLatestAssistantMessage(threadId: string): Promise<string> {
+  private async readAssistantReply(threadId: string, turnId: string): Promise<string> {
     const response = asRecord(await this.appServer.rpc('thread/read', { threadId, includeTurns: true }))
     const thread = asRecord(response?.thread)
     const turns = Array.isArray(thread?.turns) ? thread.turns : []
-
-    for (let turnIndex = turns.length - 1; turnIndex >= 0; turnIndex -= 1) {
-      const turn = asRecord(turns[turnIndex])
-      const items = Array.isArray(turn?.items) ? turn.items : []
-      for (let itemIndex = items.length - 1; itemIndex >= 0; itemIndex -= 1) {
-        const item = asRecord(items[itemIndex])
-        if (item?.type === 'agentMessage') {
-          const text = typeof item.text === 'string' ? item.text.trim() : ''
-          if (text) return text
-        }
-      }
+    for (let index = turns.length - 1; index >= 0; index -= 1) {
+      const turn = asRecord(turns[index])
+      if (!turnId || turn?.id === turnId) return finalReply(turn)
     }
     return ''
   }
