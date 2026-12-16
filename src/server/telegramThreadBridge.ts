@@ -62,6 +62,7 @@ type TelegramBotCommand = {
 }
 
 const TELEGRAM_MESSAGE_MAX_LENGTH = 3500
+const MESSAGE_MARKERS = { user: '🔵', progress: '🟡', final: '🟢' }
 const TELEGRAM_BOT_COMMANDS: TelegramBotCommand[] = [
   { command: 'start', description: 'Show quick start and thread picker' },
   { command: 'threads', description: 'List recent threads to connect' },
@@ -447,7 +448,7 @@ export class TelegramThreadBridge {
     const chunks = splitTelegramText(text)
     if (chunks.length === 0) return
     const { header } = options
-    const marker = header?.user ? '🔵' : header?.progress ? '🟡' : '🟢'
+    const marker = MESSAGE_MARKERS[header?.user ? 'user' : header?.progress ? 'progress' : 'final']
     const htmlHeader = header ? `${marker} <b>${escapeHtml(header.title)}</b>\n` : ''
 
     for (let index = 0; index < chunks.length; index += 1) {
@@ -976,25 +977,29 @@ export class TelegramThreadBridge {
     const response = asRecord(await this.appServer.rpc('thread/read', { threadId, includeTurns: true }))
     const thread = asRecord(response?.thread)
     const turns = Array.isArray(thread?.turns) ? thread.turns : []
-    const historyRows: string[] = []
+    const historyRows: { marker: string; text: string }[] = []
 
     for (const turn of turns) {
       const turnRecord = asRecord(turn)
       const items = Array.isArray(turnRecord?.items) ? turnRecord.items : []
       for (const item of items) {
         const itemRecord = asRecord(item)
-        const type = typeof itemRecord?.type === 'string' ? itemRecord.type : ''
-        if (type === 'userMessage') {
-          const content = Array.isArray(itemRecord?.content) ? itemRecord.content : []
+        if (itemRecord?.type === 'userMessage') {
+          const content = Array.isArray(itemRecord.content) ? itemRecord.content : []
           for (const block of content) {
             const blockRecord = asRecord(block)
             if (blockRecord?.type === 'text' && typeof blockRecord.text === 'string' && blockRecord.text.trim()) {
-              historyRows.push(`User: ${blockRecord.text.trim()}`)
+              historyRows.push({ marker: MESSAGE_MARKERS.user, text: blockRecord.text.trim() })
             }
           }
         }
-        if (type === 'agentMessage' && typeof itemRecord?.text === 'string' && itemRecord.text.trim()) {
-          historyRows.push(`Assistant: ${itemRecord.text.trim()}`)
+        if (itemRecord?.type === 'agentMessage') {
+          const text = visibleAgentText(itemRecord)
+          if (!text) continue
+          const question = itemRecord.delivery === 'async'
+            && Array.isArray(itemRecord.questions) && itemRecord.questions.length > 0
+          const marker = question ? '❓' : MESSAGE_MARKERS[isProgressPhase(itemRecord.phase) ? 'progress' : 'final']
+          historyRows.push({ marker, text })
         }
       }
     }
@@ -1003,9 +1008,16 @@ export class TelegramThreadBridge {
       return 'Thread has no message history yet.'
     }
 
-    const tail = historyRows.slice(-12).join('\n\n')
-    const maxLen = 3800
-    const summary = tail.length > maxLen ? tail.slice(tail.length - maxLen) : tail
-    return `Recent history:\n\n${summary}`
+    // Fit one Telegram message without splitting a marker from its text.
+    const heading = 'Recent history:\n\n'
+    let summary = ''
+    for (const { marker, text } of historyRows.slice(-12).reverse()) {
+      const separator = summary ? '\n\n' : ''
+      const available = TELEGRAM_MESSAGE_MAX_LENGTH - heading.length - summary.length - separator.length - marker.length - 1
+      if (available < 2) break
+      const body = text.length > available ? '…' + text.slice(1 - available).replace(/^[\uDC00-\uDFFF]/u, '') : text
+      summary = `${marker} ${body}${separator}${summary}`
+    }
+    return heading + summary
   }
 }

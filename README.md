@@ -174,6 +174,8 @@ Bot commands:
 - `/whoami` show your Telegram user/chat IDs and authorization state
 - `/help` show command reference
 
+After you pick a thread from `/threads`, the bot shows the same recent history as `/history`. Each entry starts with 🔵 for your messages, 🟡 for progress, ❓ for interactive questions or 🟢 for final replies and older replies without a phase. The preview fits up to 12 entries in one message, even when live progress is off.
+
 In **Settings → Telegram**, enable **Receive progress messages** and save to forward completed Codex progress updates to all linked chats, each for its own thread. This is off by default. With updates enabled, each message begins with 🟡 for progress or 🟢 for the final reply, followed by the Codex thread title in bold. The body starts on the next line. Progress text is italicized. Only assistant messages marked as commentary or partial answers are forwarded early. Models without phase labels still send just the final reply. Streaming fragments, reasoning events and tool output are excluded.
 
 A linked chat also receives accepted WebUI prompts (🔵), including queued prompts when they start. Only link trusted chats. This shares the user's text even when progress is off. Telegram-originated prompts are not echoed. Documents and photos become Codex attachments. Only the caption, if present, supplies the prompt. An uncaptioned upload leaves the request empty, just like in the WebUI. Downloads are limited to 20 MB per file. Voice notes are sent to the Codex dictation service using the signed-in account. Their transcript is submitted as text. Audio sent as a file remains an attachment.

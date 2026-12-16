@@ -6,11 +6,15 @@ type Message = { chat_id: number; text: string }
 
 function setup(readThreadTitle: (threadId: string) => Promise<string> = async () => 'Дом') {
   let notify!: (value: Notification) => void
+  let receive!: (updates: unknown[]) => void
   const rpc = vi.fn().mockResolvedValue({ thread: { turns: [] } })
   const send = vi.fn(async (_message: Message) => Response.json({ ok: true }))
   vi.stubEnv('TELEGRAM_BOT_TOKEN', 'fixture')
+  vi.stubEnv('TELEGRAM_ALLOWED_USER_IDS', '42')
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
-    if (url.endsWith('/getUpdates')) return new Promise(() => {})
+    if (url.endsWith('/getUpdates')) return new Promise<Response>(resolve => {
+      receive = updates => resolve(Response.json({ ok: true, result: updates }))
+    })
     if (url.endsWith('/sendMessage')) {
       const message = JSON.parse(String(init.body))
       if (message.text !== 'Codex thread bridge went online.') return send(message)
@@ -30,7 +34,7 @@ function setup(readThreadTitle: (threadId: string) => Promise<string> = async ()
   const complete = (items: unknown[], id = 't') =>
     notify({ method: 'turn/completed', params: { threadId: 'one', turn: { id, items } } })
   const messages = () => send.mock.calls.map(([message]) => [message.chat_id, message.text])
-  return { bridge, notify, item, complete, send, messages, rpc }
+  return { bridge, notify, item, complete, send, messages, rpc, receive }
 }
 
 const update = { type: 'agentMessage', id: 'a', phase: 'commentary', text: 'Checking' }
@@ -252,4 +256,61 @@ it('does not send an asynchronous question as the final answer on cancellation',
   complete([question])
   await flush()
   expect(messages()).toEqual([])
+})
+
+const historyCommand = { message: { from: { id: 42 }, chat: { id: 42 }, text: '/history' } }
+
+it('uses the same icons in the thread picker history and /history, even with live progress off', async () => {
+  const { receive, messages, rpc } = setup()
+  const chat = { id: 42 }
+  rpc.mockResolvedValue({ thread: { turns: [
+    { items: [{ type: 'agentMessage', text: 'Legacy' }] },
+    { items: [
+      { type: 'userMessage', content: [{ type: 'text', text: 'User: literal <text>' }] },
+      update, partial,
+      { ...final, delivery: 'async', questions: [{ title: 'Choose' }], text: 'Choose' },
+      { ...final, moderation: { display: { mode: 'hide' } } },
+      { type: 'commandExecution', text: 'tool output' },
+      { ...final, text: '**Done**' },
+    ] },
+  ] } })
+  receive([
+    { callback_query: { id: 'selection', from: chat, message: { chat }, data: 'thread:saved' } },
+    historyCommand,
+  ])
+  await flush()
+  const expected = [
+    'Recent history:', '🟢 Legacy', '🔵 User: literal &lt;text&gt;', '🟡 Checking',
+    '🟡 First result', '❓ Choose', '🟢 <b>Done</b>',
+  ].join('\n\n')
+  expect(messages()).toEqual([[42, 'Connected to thread: saved'], [42, expected], [42, expected]])
+  expect(rpc.mock.calls).toEqual(Array(2).fill(['thread/read', { threadId: 'saved', includeTurns: true }]))
+})
+
+it('preserves the history marker when the first row is clipped and HTML falls back to plain text', async () => {
+  const { receive, send, rpc } = setup()
+  const items = [{ ...update, text: '🧪'.repeat(2000) + 'x' }, final]
+  rpc.mockResolvedValue({ thread: { turns: [{ items }] } })
+  send.mockRejectedValueOnce(new Error('HTML rejected'))
+  receive([historyCommand])
+  await flush()
+  const texts = send.mock.calls.map(([message]) => message.text)
+  expect(texts).toHaveLength(2)
+  expect(texts[0]).toBe(texts[1])
+  expect(texts[1].length).toBeLessThanOrEqual(3500)
+  expect(texts[1]).toMatch(/^Recent history:\n\n🟡 …🧪/u)
+  expect(texts.at(-1)).toMatch(/🟢 Done$/)
+})
+
+it('keeps only the latest twelve history rows and handles an empty thread', async () => {
+  const { receive, messages, rpc } = setup()
+  const items = Array.from({ length: 13 }, (_, i) => ({ ...final, text: String(i) }))
+  rpc.mockResolvedValueOnce({ thread: { turns: [{ items }] } })
+  receive([historyCommand, historyCommand])
+  await flush()
+  const rows = items.slice(1).map(item => '🟢 ' + item.text)
+  expect(messages()).toEqual([
+    [42, ['Recent history:', ...rows].join('\n\n')],
+    [42, 'Thread has no message history yet.'],
+  ])
 })
