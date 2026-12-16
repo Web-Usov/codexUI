@@ -6529,7 +6529,10 @@ export class BackendQueueProcessor {
   private readonly queueDrainDueAtByThreadId = new Map<string, number>()
   private readonly unsubscribe: () => void
 
-  constructor(private readonly appServer: AppServerProcess) {
+  constructor(
+    private readonly appServer: AppServerProcess,
+    private readonly telegram?: Pick<TelegramThreadBridge, 'forwardWebMessage'>,
+  ) {
     this.unsubscribe = appServer.onNotification((notification) => {
       if (!isTurnCompletedNotification(notification)) return
       const threadId = extractThreadIdFromNotificationParams(notification.params)
@@ -6770,6 +6773,9 @@ export class BackendQueueProcessor {
   private async startQueuedTurn(turn: BackendQueuedTurn): Promise<void> {
     await this.appServer.rpc('thread/resume', { threadId: turn.threadId })
     await this.appServer.rpc('turn/start', await this.buildQueuedTurnParams(turn))
+    if (!turn.message.id.startsWith('automation-')) {
+      this.telegram?.forwardWebMessage(turn.threadId, turn.message.text)
+    }
   }
 }
 
@@ -6903,6 +6909,27 @@ type SharedBridgeState = {
 const SHARED_BRIDGE_KEY = '__codexRemoteSharedBridge__'
 const SHARED_BRIDGE_VERSION = 'experimental-api-v2'
 
+// Only browser-initiated sends pass through this HTTP boundary. Telegram and
+// automations use the internal RPC client and must never be echoed back.
+export function mirrorWebTurn(bridge: Pick<TelegramThreadBridge, 'forwardWebMessage'>, params: unknown): void {
+  const request = asRecord(params)
+  if (typeof request?.threadId !== 'string' || !Array.isArray(request.input)) return
+  const texts = request.input.flatMap((block: unknown) => {
+    const row = asRecord(block)
+    if (row?.type !== 'text' || typeof row.text !== 'string') return []
+    let text = row.text
+    if (Array.isArray(request.attachments) && text.startsWith('# Files mentioned by the user:\n')) {
+      const separator = '\n## My request for Codex:\n\n'
+      const index = text.indexOf(separator)
+      if (index < 0) return []
+      text = text.slice(index + separator.length)
+    }
+    return [text.trim()]
+  })
+  const prompt = texts.join('\n').trim()
+  if (prompt) bridge.forwardWebMessage(request.threadId, prompt)
+}
+
 export function createTelegramThreadBridge(appServer: Pick<AppServerProcess, 'rpc' | 'onNotification'>): TelegramThreadBridge {
   return new TelegramThreadBridge({
     // Reading history does not load a saved thread into a restarted app-server.
@@ -6943,14 +6970,15 @@ function getSharedBridgeState(): SharedBridgeState {
 
   const appServer = new AppServerProcess()
   const terminalManager = new ThreadTerminalManager()
-  const backendQueueProcessor = new BackendQueueProcessor(appServer)
+  const telegramBridge = createTelegramThreadBridge(appServer)
+  const backendQueueProcessor = new BackendQueueProcessor(appServer, telegramBridge)
   const created: SharedBridgeState = {
     version: SHARED_BRIDGE_VERSION,
     appServer,
     terminalManager,
     methodCatalog: new MethodCatalog(),
     backendQueueProcessor,
-    telegramBridge: createTelegramThreadBridge(appServer),
+    telegramBridge,
   }
   globalScope[SHARED_BRIDGE_KEY] = created
   return created
@@ -7555,6 +7583,7 @@ export function createCodexBridgeMiddleware(): CodexBridgeMiddleware {
         let rpcResult: unknown
         try {
           rpcResult = await callRpcWithArchiveRecovery(appServer, body.method, body.params ?? null)
+          if (body.method === 'turn/start' || body.method === 'turn/steer') mirrorWebTurn(telegramBridge, body.params)
         } catch (error) {
 	          if (body.method === 'account/rateLimits/read' && isUnauthenticatedRateLimitError(error)) {
 	            setJson(res, 200, { result: null })

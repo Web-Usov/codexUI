@@ -234,3 +234,13 @@ it('bounds the time spent waiting for a title and keeps the final answer in orde
     vi.useRealTimers()
   }
 })
+
+it('serializes literal WebUI text before the reply, regardless of progress, without echoing user events', async () => {
+  const { bridge, item, complete, messages } = setup()
+  bridge.forwardWebMessage('another', 'unmapped')
+  bridge.forwardWebMessage('one', '**Привет** <ui>')
+  item({ type: 'userMessage', text: 'Telegram' })
+  complete([final])
+  await flush()
+  expect(messages()).toEqual([[42, '🔵 <b>Дом</b>\n**Привет** &lt;ui&gt;'], [42, 'Done']])
+})

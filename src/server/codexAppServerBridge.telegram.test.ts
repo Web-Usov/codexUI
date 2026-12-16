@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
-import { BackendQueueProcessor, createCodexBridgeMiddleware, createTelegramThreadBridge } from './codexAppServerBridge'
+import { BackendQueueProcessor, createCodexBridgeMiddleware, createTelegramThreadBridge, mirrorWebTurn } from './codexAppServerBridge'
 import { TelegramThreadBridge } from './telegramThreadBridge'
 
 it('loads legacy Telegram settings as final-only and persists explicit progress opt-in without dropping chat IDs', async () => {
@@ -107,3 +107,15 @@ it.each(['loaded', 'unloaded', 'missing', 'timeout', 'retry failed'])(
     }
   },
 )
+
+it('mirrors only user text without generated attachment paths, image URLs or skill arguments', () => {
+  const bridge = { forwardWebMessage: vi.fn() }
+  const input = [
+    { type: 'text', text: '# Files mentioned by the user:\n\n## a.txt: /tmp/a.txt\n\n## My request for Codex:\n\nПроверь\n' },
+    { type: 'image', url: 'data:fixture' },
+    { type: 'skill', path: 'example' },
+  ]
+  mirrorWebTurn(bridge, { threadId: 'one', input, attachments: [{}] })
+  mirrorWebTurn(bridge, { threadId: 'one', input: input.slice(1) })
+  expect(bridge.forwardWebMessage.mock.calls).toEqual([['one', 'Проверь']])
+})

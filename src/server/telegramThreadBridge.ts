@@ -411,19 +411,19 @@ export class TelegramThreadBridge {
   private async sendTelegramMessage(
     chatId: number,
     text: string,
-    options: { replyMarkup?: unknown; canSend?: () => boolean; header?: { title: string; progress: boolean } } = {},
+    options: { replyMarkup?: unknown; canSend?: () => boolean; header?: { title: string; progress: boolean; user?: boolean } } = {},
   ): Promise<void> {
     const chunks = splitTelegramText(text)
     if (chunks.length === 0) return
     const { header } = options
-    const marker = header?.progress ? '🟡' : '🟢'
+    const marker = header?.user ? '🔵' : header?.progress ? '🟡' : '🟢'
     const htmlHeader = header ? `${marker} <b>${escapeHtml(header.title)}</b>\n` : ''
 
     for (let index = 0; index < chunks.length; index += 1) {
       if (options.canSend && !options.canSend()) return
       const chunk = chunks[index]
       const replyMarkup = index === 0 ? options.replyMarkup : undefined
-      const htmlChunk = htmlHeader + renderMarkdownToTelegramHtml(chunk, header?.progress)
+      const htmlChunk = htmlHeader + (header?.user ? escapeHtml(chunk) : renderMarkdownToTelegramHtml(chunk, header?.progress))
       try {
         await this.sendMessageRequest(chatId, htmlChunk, { replyMarkup, parseMode: 'HTML' })
       } catch (error) {
@@ -808,6 +808,20 @@ export class TelegramThreadBridge {
       text = finalReply(asRecord(params?.turn))
     }
 
+    this.enqueueDelivery(threadId, delivery, progress ? 'progress' : 'final', text, turnId)
+  }
+
+  forwardWebMessage(threadId: string, text: string): void {
+    const delivery = this.deliveryByThreadId.get(threadId)
+    if (!this.active || !delivery || !text.trim()) return
+    this.enqueueDelivery(threadId, delivery, 'user', text.trim())
+  }
+
+  private enqueueDelivery(
+    threadId: string, delivery: ThreadDelivery, kind: 'progress' | 'final' | 'user', text: string, turnId = '',
+  ): void {
+    const progress = kind === 'progress'
+    const user = kind === 'user'
     // Snapshot recipients at event time. Serialize complete messages (including
     // chunks) so a slow progress send cannot arrive after the final answer.
     const chatIds = [...delivery.chats]
@@ -821,12 +835,12 @@ export class TelegramThreadBridge {
         return
       }
       // Share a single lookup across recipients and chunks, then refresh next turn.
-      if (this.sendProgress && !delivery.title) {
+      if ((user || this.sendProgress) && !delivery.title) {
         const title = await this.resolveThreadTitle(threadId)
         delivery.title ??= title
       }
-      const header = this.sendProgress && delivery.title ? { title: delivery.title, progress } : undefined
-      if (!progress) delivery.title = undefined
+      const header = (user || this.sendProgress) && delivery.title ? { title: delivery.title, progress, user } : undefined
+      if (kind === 'final') delivery.title = undefined
       for (const chatId of chatIds) {
         const canSend = () => enabled() && delivery.chats.has(chatId)
         try {
