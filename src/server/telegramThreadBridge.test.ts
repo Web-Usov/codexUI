@@ -3,6 +3,7 @@ import { mkdtemp, readFile, symlink, writeFile, rm, unlink } from 'node:fs/promi
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { TelegramThreadBridge } from './telegramThreadBridge'
+import { AsyncQuestions } from './asyncQuestions'
 
 type Notification = { method: string; params: unknown }
 type Message = { chat_id: number; text: string }
@@ -29,20 +30,22 @@ function setup(readThreadTitle: (threadId: string) => Promise<string> = async ()
     }
     return Response.json({ ok: true })
   })
+  const steer = vi.fn().mockResolvedValue({})
+  const asyncQuestions = new AsyncQuestions(event => notify(event), steer)
   const bridge = new TelegramThreadBridge({
     rpc,
     onNotification(listener) {
       notify = listener
       return () => {}
     },
-  }, { readThreadTitle })
+  }, { readThreadTitle, asyncQuestions })
   bridge.connectThread('one', 42)
   const item = (value: unknown, threadId = 'one', turnId = 't') =>
     notify({ method: 'item/completed', params: { threadId, turnId, item: value } })
   const complete = (items: unknown[], id = 't') =>
     notify({ method: 'turn/completed', params: { threadId: 'one', turn: { id, items } } })
   const messages = () => send.mock.calls.map(([message]) => [message.chat_id, message.text])
-  return { bridge, notify, item, complete, send, media, rich, messages, rpc, receive }
+  return { bridge, notify, item, complete, send, media, rich, messages, rpc, receive: (updates: unknown[]) => receive(updates), asyncQuestions, steer }
 }
 
 const update = { type: 'agentMessage', id: 'a', phase: 'commentary', text: 'Checking' }
@@ -56,6 +59,93 @@ const flush = () => new Promise(resolve => setImmediate(resolve))
 afterEach(() => {
   vi.unstubAllGlobals()
   vi.unstubAllEnvs()
+})
+
+async function askInTelegram(options = ['Первый', 'Второй'], secondQuestion = false) {
+  const s = setup(async () => 'Дом & сад')
+  let id = 100
+  s.send.mockImplementation(async () => Response.json({ ok: true, result: { message_id: ++id } }))
+  const questions = [{ title: 'Какой вариант?', options }]
+  if (secondQuestion) questions.push({ title: 'Когда?', options: ['Сейчас'] })
+  s.asyncQuestions.observe({ method: 'item/completed', params: {
+    threadId: 'one', turnId: 'active', item: { type: 'agentMessage', id: 'q', delivery: 'async', questions },
+  } })
+  await flush()
+  const [request] = s.asyncQuestions.list()
+  const click = { callback_query: {
+    id: 'choose', from: { id: 42 }, message: { chat: { id: 42 }, message_id: 101 }, data: 'q:' + request.id + ':0:1',
+  } }
+  return { ...s, click }
+}
+
+it.each([false, true])('shows an accepted choice once as a reply in the original chat (progress %s)', async progress => {
+  const full = 'Совсем длинный вариант '.repeat(4) + '<42>'
+  const s = await askInTelegram(['Первый', full])
+  s.bridge.configureProgress(progress)
+  s.bridge.connectThread('one', 43)
+  await flush()
+  s.receive([s.click, s.click])
+  await flush()
+  expect(s.steer).toHaveBeenCalledExactlyOnceWith('one', 'active', 'Какой вариант?\n' + full)
+  expect(s.send.mock.calls.map(([message]) => message).filter(m => m.text.startsWith('🔵'))).toEqual([{
+    chat_id: 42, parse_mode: 'HTML', text: '🔵 <b>Дом &amp; сад</b>\n' + full.replace('<42>', '&lt;42&gt;'),
+    reply_parameters: { message_id: 101, allow_sending_without_reply: true },
+  }])
+})
+
+it('waits for the entire form and never copies a typed Telegram reply', async () => {
+  const s = await askInTelegram(undefined, true)
+  s.receive([s.click])
+  await flush()
+  expect(s.steer).not.toHaveBeenCalled()
+  expect(s.messages().map(([, text]) => String(text).slice(0, 1))).toEqual(['❓', '❓'])
+  const reply = { message: {
+    chat: { id: 42 }, from: { id: 42 }, text: 'Завтра',
+    reply_to_message: { from: { is_bot: true }, message_id: 102, text: '❓ Дом & сад' },
+  } }
+  s.receive([reply])
+  await flush()
+  expect(s.steer).toHaveBeenCalledExactlyOnceWith('one', 'active', 'Какой вариант?\nВторой\n\nКогда?\nЗавтра')
+  expect(s.messages().filter(([, text]) => String(text).startsWith('🔵'))).toEqual([[42, '🔵 <b>Дом &amp; сад</b>\nВторой']])
+  expect(JSON.stringify(s.messages())).not.toContain('Завтра')
+})
+
+it('does not confirm a rejected choice or duplicate it after a successful retry', async () => {
+  const s = await askInTelegram()
+  s.steer.mockRejectedValueOnce(new Error('failed'))
+  s.receive([s.click, s.click, s.click])
+  await flush()
+  expect(s.steer).toHaveBeenCalledTimes(2)
+  expect(s.messages().slice(1)).toEqual([[42, '🔵 <b>Дом &amp; сад</b>\nВторой']])
+})
+
+it('drops the choice confirmation when the chat changes during submission', async () => {
+  const s = await askInTelegram()
+  s.steer.mockImplementationOnce(async () => s.bridge.connectThread('two', 42))
+  s.receive([s.click])
+  await flush()
+  expect(s.steer).toHaveBeenCalledTimes(1)
+  expect(s.messages()).toHaveLength(1)
+})
+
+it('keeps choices tied to their questions and continues after one confirmation times out', async () => {
+  const s = await askInTelegram(undefined, true)
+  s.receive([s.click])
+  await flush()
+  s.send.mockRejectedValueOnce(new DOMException('Timed out', 'TimeoutError'))
+  const callback = s.click.callback_query
+  const second = { callback_query: {
+    ...callback, id: 'next', data: callback.data.replace(/:0:1$/, ':1:0'),
+    message: { ...callback.message, message_id: 102 },
+  } }
+  s.receive([second, second])
+  await flush()
+  expect(s.steer).toHaveBeenCalledExactlyOnceWith('one', 'active', 'Какой вариант?\nВторой\n\nКогда?\nСейчас')
+  expect(s.asyncQuestions.list()).toEqual([])
+  expect(s.send.mock.calls.slice(2).map(([m]) => m)).toMatchObject([
+    { text: '🔵 <b>Дом &amp; сад</b>\nВторой', reply_parameters: { message_id: 101 } },
+    { text: '🔵 <b>Дом &amp; сад</b>\nСейчас', reply_parameters: { message_id: 102 } },
+  ])
 })
 
 it('defaults to final only and supports legacy unphased replies', async () => {

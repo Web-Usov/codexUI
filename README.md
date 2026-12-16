@@ -192,6 +192,8 @@ A linked chat also receives accepted WebUI prompts (🔵), including queued prom
 
 For structured asynchronous questions (❓), choose an option or type an answer above the WebUI composer and press **Send**. In Telegram, tap an inline option or use **Reply** on the question to type your answer. Multiple questions are asked in sequence in Telegram. The first complete response from either client goes to the running turn. The controls expire when the turn ends. Ordinary messages and permission approvals are separate.
 
+Once Codex accepts the complete response, the bot replies to each question answered by button with 🔵, the thread title and the full selected option. These replies appear only in the chat where you tapped the buttons, even with progress disabled. Typed Telegram answers stay in the conversation without a second copy.
+
 In **Settings → Model for technical requests**, select the model used to generate short names for new chats. **Same as chat** uses the conversation model. The selection is saved per provider and applies to WebUI and Telegram. Naming runs once in the background after the first text prompt is accepted; it does not add a message to the conversation. Manual names are preserved. If generation fails, the initial title remains.
 
 Final replies use Telegram [Rich Messages](https://core.telegram.org/bots/api#sendrichmessage). Text and images appear in order inside one post, with the thread title shown once when progress is enabled. Rich Markdown supports headings, lists, tables and code. Progress updates and mirrored prompts still use regular messages.

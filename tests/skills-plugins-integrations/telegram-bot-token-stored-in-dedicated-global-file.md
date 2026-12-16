@@ -71,11 +71,13 @@
 1. Map one thread. Send a uniquely named prompt from the browser, then queue another. Send a third prompt from Telegram and a fourth in the unmapped thread.
 2. Send a document and a photo without captions. Inspect both user messages in the WebUI and compare with uploads made there without text. Repeat with captions, including `/newthread`. Send a voice note, an oversized file and a voice note with an empty transcription. Repeat with an unauthorized sender.
 3. Produce an asynchronous question during a running turn. Refresh the browser, select an option and send it. Repeat with a custom answer in Telegram, a multi-question prompt, a thread change and a cancelled turn. Try an old button after answering in the other client.
+4. With progress off, tap a Telegram option longer than its button label. Repeat with progress on. In a multi-question form, tap one option and type the other answer. Replay an old callback, simulate a failed turn steer and retry it. Inspect the messages in the originating chat, another linked chat and the app-server turn.
 
 #### Expected results
 - Only accepted browser prompts in the linked thread are mirrored once with a blue marker. Telegram messages do not echo. Generated attachment paths are omitted.
 - Each valid attachment reaches the selected thread once. Without a caption the user request is empty. With a caption only that text appears as the request, even if it looks like a bot command. The voice note arrives as text. Failures are reported without starting a turn or exposing credentials. Unauthorized users cannot download files or submit answers.
 - Both clients can answer while work continues. Only one answer is accepted for the original turn. Old buttons cannot start a turn or affect another thread.
+- Once Codex accepts the complete response, each button choice appears once as a 🔵 reply to its own question with the thread title and full option text. Only the chat where the button was tapped gets this reply. Free text remains visible as typed. A partial, rejected or stale response produces no confirmation of an accepted choice.
 
 #### Rollback/Cleanup
 - Disconnect the test bot. Stop the isolated CLI and discard the test home and uploaded test files.

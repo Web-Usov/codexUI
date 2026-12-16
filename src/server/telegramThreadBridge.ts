@@ -2,6 +2,7 @@ import { basename, isAbsolute } from 'node:path'
 import { escapeHtml, renderTelegramMarkdown } from './telegramMarkdown.js'
 import { cachedTelegramImage, loadTelegramPreview, splitTelegramReplyImages, telegramImageType, type TelegramImageCache, type TelegramReplyPart, type TelegramOutgoingImage } from './telegramOutgoingImages.js'
 import type { AsyncQuestions, AsyncRequest } from './asyncQuestions.js'
+import type { ButtonReceipt } from './telegramQuestions.js'
 import { richHistory, richReply, sendRichMessage, type HistoryRow } from './telegramRichMessage.js'
 import { TelegramQuestions } from './telegramQuestions.js'
 import { TelegramThreadChoices, type TelegramPrompt, type TelegramDestination } from './telegramThreadChoice.js'
@@ -266,7 +267,15 @@ export class TelegramThreadBridge {
       this.pendingQuestions = () => pending.list()
       this.questions = new TelegramQuestions(
         (method, payload) => this.callTelegramApi(method, payload),
-        (id, answers) => pending.answer(id, answers),
+        async (id, answers, receipt) => {
+          const token = this.token
+          const threadId = this.threadIdByChatId.get(receipt.chatId)
+          const delivery = threadId && this.deliveryByThreadId.get(threadId)
+          const accepted = await pending.answer(id, answers)
+          if (delivery && accepted.threadId === threadId && token === this.token && receipt.choices.length) {
+            this.enqueueButtonReceipt(delivery, receipt)
+          }
+        },
       )
     }
   }
@@ -888,6 +897,26 @@ export class TelegramThreadBridge {
     for (const request of this.pendingQuestions?.() ?? []) {
       if (request.params.threadId === threadId) this.enqueueQuestion(request, delivery, [chatId])
     }
+  }
+
+  private enqueueButtonReceipt(delivery: ThreadDelivery, { chatId, title, choices }: ButtonReceipt): void {
+    const token = this.token
+    // Keep callback acknowledgement independent of Telegram delivery. A failed
+    // confirmation must never repeat an already accepted turn/steer.
+    delivery.pending = delivery.pending.then(async () => {
+      for (const { messageId, text } of choices) {
+        if (!this.active || token !== this.token || !delivery.chats.has(chatId)) return
+        try {
+          await this.callTelegramApi('sendMessage', {
+            chat_id: chatId, parse_mode: 'HTML',
+            text: `${MESSAGE_MARKERS.user} <b>${escapeHtml(title)}</b>\n${escapeHtml(text)}`,
+            reply_parameters: { message_id: messageId, allow_sending_without_reply: true },
+          })
+        } catch {
+          this.lastError = 'Telegram answer confirmation failed'
+        }
+      }
+    })
   }
 
   private enqueueQuestion(request: AsyncRequest, delivery: ThreadDelivery, chats = [...delivery.chats]): void {

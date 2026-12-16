@@ -1,6 +1,8 @@
 import type { AsyncRequest } from './asyncQuestions.js'
 
-type Dialog = { request: AsyncRequest; chatId: number; title: string; answers: string[]; messageId?: number }
+type Answer = { text: string; buttonMessageId?: number }
+type Dialog = { request: AsyncRequest; chatId: number; title: string; answers: Answer[]; messageId?: number }
+export type ButtonReceipt = { chatId: number; title: string; choices: { messageId: number; text: string }[] }
 type Call = (method: string, payload: Record<string, unknown>) => Promise<Record<string, unknown>>
 
 // Telegram buttons carry only a short reference. Labels, the target turn and
@@ -10,7 +12,7 @@ export class TelegramQuestions {
 
   constructor(
     private readonly call: Call,
-    private readonly answer: (id: number, answers: string[]) => Promise<unknown>,
+    private readonly answer: (id: number, answers: string[], receipt: ButtonReceipt) => Promise<unknown>,
   ) {}
 
   private key(chatId: number, id: number): string {
@@ -82,21 +84,21 @@ export class TelegramQuestions {
     }
     const option = dialog.request.params.questions[dialog.answers.length].options[Number(match[3])]
     if (!option) return 'Такого варианта нет.'
-    return this.submit(dialog, option)
+    return this.submit(dialog, { text: option, buttonMessageId: messageId })
   }
 
   async reply(chatId: number, messageId: number, text: string): Promise<string> {
     for (const dialog of this.dialogs.values()) {
-      if (dialog.chatId === chatId && dialog.messageId === messageId) return this.submit(dialog, text)
+      if (dialog.chatId === chatId && dialog.messageId === messageId) return this.submit(dialog, { text })
     }
     return 'Вопрос уже закрыт или выбран другой чат.'
   }
 
-  private async submit(dialog: Dialog, text: string): Promise<string> {
+  private async submit(dialog: Dialog, answer: Answer): Promise<string> {
     const { answers, request } = dialog
     try {
       if (answers.length + 1 < request.params.questions.length) {
-        answers.push(text)
+        answers.push(answer)
         try {
           await this.show(dialog)
         } catch (error) {
@@ -105,7 +107,14 @@ export class TelegramQuestions {
         }
         return 'Ответ сохранён. Остался следующий вопрос.'
       }
-      await this.answer(request.id, [...answers, text])
+      // Only a button tap needs a visible reply. Free text is already in chat.
+      // Snapshot the original question IDs before answering closes the dialogs.
+      const completed = [...answers, answer]
+      await this.answer(request.id, completed.map(row => row.text), {
+        chatId: dialog.chatId, title: dialog.title,
+        choices: completed.flatMap(row => row.buttonMessageId
+          ? [{ messageId: row.buttonMessageId, text: row.text.trim() }] : []),
+      })
       this.close(request.id)
       return 'Ответ передан в Codex.'
     } catch {
