@@ -79,11 +79,13 @@
 5. In TestChat, inspect the actual assistant row: the image loads and the normal link has correct href, title and text. Save `output/playwright/testchat-telegram-images-cjs.png`.
 6. With progress enabled, send a final reply containing two paragraphs separated by a local photo. Repeat with a table and 22,000 characters, then with over 32,768 characters. Select the thread again and request `/history`.
 7. Configure the fixture to reject `sendRichMessage` with a Bot API 400 or 404. Repeat with a timeout, a 429, and a 500. Change the mapping during a rejection and verify the other recipient still gets the reply.
+8. Select a thread with a multiline user message, two progress updates, a question with options and a final answer. Compare the preview on a phone with `/history` for the same thread.
 
 #### Expected results
 - One `sendRichMessage` contains the final text and photos in order. With progress enabled the title appears once above the post. Verify the photo caption, the matching media ID and multipart field, and the actual image bytes. HTTPS images are passed to Telegram without downloading them on the app server. Progress still uses regular messages.
 - A 22,000-character answer fits in one post. Oversized posts and explicit format rejections use the previous text and photo flow. A timeout, 429 or 500 never causes a second send. A remapped recipient gets no fallback.
 - Both history entry points send the same rich HTML preview with literal user text and image labels. Verify there are no repeated uploads, extra turns or new history reads.
+- Check for one blank line after the history heading and between consecutive messages, including consecutive updates. No extra gap should appear between question options or after the last entry.
 - One completed assistant item produces one delivery per mapped chat. Image bytes are loaded once for all recipients of that reply. User text and code examples remain literal.
 - A definite photo rejection permits a document fallback; GIF/SVG use documents directly. A timeout/network ambiguity never triggers a second media upload. Missing/unusable images produce an explicit unavailable notice and do not suppress the rest of the text. A stale mapping cannot send a fallback or later parts into another thread.
 - At most eight images are uploaded per reply, each at most 10 MiB. Excess image markup stays in the text. The cache exists only for that reply. Unmapped threads produce no Telegram traffic.

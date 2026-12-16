@@ -469,6 +469,29 @@ it('uses the same rich history in both entry points without uploading old files 
   expect(s.rpc).toHaveBeenCalledTimes(2)
 })
 
+it('leaves one blank line between rich history entries, keeping multiline content together', async () => {
+  const s = setupRich()
+  const items = [
+    { type: 'userMessage', content: [{ type: 'text', text: 'First\nSecond' }] },
+    update, partial,
+    { ...final, delivery: 'async', questions: [{ title: 'Choose' }], text: 'Choose\n- A\n- B' },
+    { ...final, text: '# Result\n**Done**' },
+  ]
+  s.rpc.mockResolvedValue({ thread: { turns: [{ items }] } })
+  s.receive([historyCommand])
+  await flush()
+  expect(s.rich).toHaveBeenCalledOnce()
+  const post = JSON.parse(String(s.rich.mock.calls[0][0])).rich_message
+  expect(post.html.split('\n<p>&nbsp;</p>\n')).toEqual([
+    '<p><b>Recent history:</b></p>',
+    '<p>🔵 First</p><p>Second</p>',
+    '<p>🟡 Checking</p>',
+    '<p>🟡 First result</p>',
+    '<p>❓ Choose</p>\n<p>- A</p>\n<p>- B</p>',
+    '<h1>🟢 Result</h1>\n<p><b>Done</b></p>',
+  ])
+})
+
 it('falls back only for the recipient where the rich post was rejected and reuses the loaded file', async () => {
   const path = await replyImage()
   const s = setupRich()

@@ -22,7 +22,9 @@ export function richHistory(heading: string, rows: HistoryRow[]): RichPost {
     const first = /^<(?:p|h[1-6])>/u.exec(html)
     return first ? first[0] + prefix + html.slice(first[0].length) : `<p>${prefix}</p>${html}`
   })
-  return { message: { html: [`<p><b>${escapeHtml(heading.trim())}</b></p>`, ...blocks].join('\n') } }
+  // Telegram collapses whitespace between HTML blocks. Give each gap its own line.
+  const separator = '\n<p>&nbsp;</p>\n'
+  return { message: { html: [`<p><b>${escapeHtml(heading.trim())}</b></p>`, ...blocks].join(separator) } }
 }
 
 // Rich Markdown also understands raw HTML, including buttons and media. Keep
