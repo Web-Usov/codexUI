@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { mkdtemp, writeFile, rm, unlink } from 'node:fs/promises'
+import { mkdtemp, readFile, symlink, writeFile, rm, unlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { TelegramThreadBridge } from './telegramThreadBridge'
@@ -399,6 +399,102 @@ function setupRich() {
   s.rich.mockImplementation(async () => Response.json({ ok: true }))
   return s
 }
+
+it('delivers completed image views once in progress order without reading or replaying the turn', async () => {
+  const s = setupRich()
+  s.bridge.configureProgress(true)
+  const first = { type: 'imageView', id: 'light', path: await replyImage() }
+  const second = { ...first, id: 'dark', path: await replyImage() }
+  s.item(update)
+  s.item(first)
+  s.item(first)
+  s.item(second)
+  s.item(partial)
+  s.complete([update, first, second, partial, final])
+  s.item({ ...second, id: 'late' })
+  await vi.waitFor(() => expect(s.rich).toHaveBeenCalledTimes(1))
+  expect(s.messages()).toEqual([[42, markedUpdate], [42, markedPartial]])
+  expect(s.media).toHaveBeenCalledTimes(2)
+  const [before, after] = s.send.mock.invocationCallOrder
+  for (const [i, [method, body]] of s.media.mock.calls.entries()) {
+    expect(s.media.mock.invocationCallOrder[i]).toBeGreaterThan(before)
+    expect(s.media.mock.invocationCallOrder[i]).toBeLessThan(after)
+    expect(method).toBe('sendPhoto')
+    const form = body as FormData
+    expect(form.get('chat_id')).toBe('42')
+    expect(form.get('caption')).toBe('🟡 <b>Дом</b>')
+    expect(form.get('parse_mode')).toBe('HTML')
+    const photo = form.get('photo') as File
+    expect(photo.name).toBe('preview.png')
+    expect(Buffer.from(await photo.arrayBuffer())).toEqual(await readFile([first, second][i].path))
+  }
+  expect(after).toBeLessThan(s.rich.mock.invocationCallOrder[0])
+  expect(s.rpc).not.toHaveBeenCalled()
+})
+
+it('ignores disabled, hidden, incomplete and unmapped views and never echoes attachments', async () => {
+  const s = setup()
+  const view = { type: 'imageView', id: 'pic', path: await replyImage() }
+  s.item(view)
+  s.bridge.configureProgress(true)
+  s.notify({ method: 'item/started', params: { threadId: 'one', turnId: 't', item: view } })
+  s.item(view, 'unmapped')
+  s.item(view, 'one', '')
+  s.item({ ...view, id: '' })
+  s.item({ ...view, delivery: 'async' })
+  s.item({ ...view, moderation: { display: { mode: 'hide' } } })
+  s.item({ ...view, type: 'userMessage', content: [{ type: 'localImage', path: view.path }] })
+  s.item({ ...view, type: 'commandExecution' })
+  s.item({ ...view, path: 'relative.png' })
+  s.item({ ...view, path: 'https://example.org/a.png' })
+  s.complete([view, final])
+  await vi.waitFor(() => expect(s.messages()).toEqual([[42, markedFinal]]))
+  expect(s.media).not.toHaveBeenCalled()
+  expect(s.rpc).not.toHaveBeenCalled()
+})
+
+it('shares a preview across its original recipients and rechecks the mapping and setting', async () => {
+  const s = setup()
+  const path = await replyImage()
+  const view = { type: 'imageView', id: 'pic', path }
+  s.bridge.configureProgress(true)
+  s.bridge.connectThread('one', 43)
+  s.bridge.connectThread('one', 44)
+  s.media.mockImplementationOnce(async () => {
+    await unlink(path)
+    s.bridge.connectThread('two', 43)
+    return Response.json({ ok: true })
+  })
+  s.item(view)
+  s.bridge.connectThread('one', 45)
+  s.item(partial)
+  await vi.waitFor(() => expect(s.messages()).toHaveLength(3))
+  expect(s.media.mock.calls.map(([, body]) => (body as FormData).get('chat_id'))).toEqual(['42', '44'])
+  s.item({ ...view, id: 'queued', path: await replyImage() })
+  s.bridge.configureProgress(false)
+  s.complete([final])
+  await vi.waitFor(() => expect(s.messages()).toHaveLength(6))
+  expect(s.media).toHaveBeenCalledTimes(2)
+})
+
+it('keeps failed previews private and sends the final reply even after an upload timeout', async () => {
+  const s = setup()
+  const path = await replyImage()
+  const bad = await replyImage()
+  await writeFile(bad, 'not a picture')
+  const link = path + '.png'
+  await symlink(path, link)
+  s.bridge.configureProgress(true)
+  s.media.mockRejectedValueOnce(new DOMException('Timed out', 'TimeoutError'))
+  for (const [id, source] of [bad, link, path + '.missing.png', path].entries()) {
+    s.item({ type: 'imageView', id: String(id), path: source })
+  }
+  s.complete([final])
+  await vi.waitFor(() => expect(s.messages().at(-1)).toEqual([42, markedFinal]))
+  expect(s.media.mock.calls.map(([method]) => method)).toEqual(['sendPhoto'])
+  expect(JSON.stringify(s.messages())).not.toContain('telegram-outgoing')
+  expect(s.rpc).not.toHaveBeenCalled()
+})
 
 it('sends one final post with a single header, an uploaded photo between paragraphs and a URL photo', async () => {
   const path = await replyImage()

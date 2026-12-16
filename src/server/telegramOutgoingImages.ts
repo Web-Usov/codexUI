@@ -2,6 +2,7 @@ import { constants } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { basename, extname, isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { inferImageMimeTypeFromBytes } from './imageMimeType.js'
 
 export type TelegramReplyPart = { type: 'text'; text: string } | { type: 'image'; alt: string; source: string }
 export type TelegramOutgoingImage = { kind: 'url'; url: string } | { kind: 'file'; blob: Blob; name: string }
@@ -97,11 +98,21 @@ export function splitTelegramReplyImages(text: string): TelegramReplyPart[] {
 
 export async function loadTelegramOutgoingImage(source: string): Promise<TelegramOutgoingImage | null> {
   if (/^https?:\/\//iu.test(source)) return { kind: 'url', url: source }
+  return readLocalImage(source, 'reply')
+}
+
+export async function loadTelegramPreview(path: string): Promise<TelegramOutgoingImage | null> {
+  if (!isAbsolute(path)) return null
+  return readLocalImage(path, 'preview')
+}
+
+async function readLocalImage(source: string, usage: 'reply' | 'preview'): Promise<TelegramOutgoingImage | null> {
   const mime = ({ '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.svg': 'image/svg+xml' } as Record<string, string>)[extname(source).toLowerCase()]
-  if (!mime) return null
+  const preview = usage === 'preview'
+  if (!mime || (preview && mime === 'image/svg+xml')) return null
   let file
   try {
-    file = await open(source, constants.O_RDONLY | constants.O_NONBLOCK)
+    file = await open(source, constants.O_RDONLY | constants.O_NONBLOCK | (preview ? constants.O_NOFOLLOW : 0))
     const info = await file.stat()
     if (!info.isFile() || !info.size || info.size > MAX_PHOTO_BYTES) return null
     // Read through the same descriptor, with an explicit bound even if the file grows.
@@ -113,7 +124,11 @@ export async function loadTelegramOutgoingImage(source: string): Promise<Telegra
       offset += result.bytesRead
     }
     if (!offset) return null
-    return { kind: 'file', name: basename(source), blob: new Blob([new Uint8Array(bytes.subarray(0, offset))], { type: mime }) }
+    // A tool preview can be uploaded as a document. Only forward known raster
+    // images and keep the original file name out of the Telegram request.
+    if (preview && (offset !== bytes.length || inferImageMimeTypeFromBytes(bytes) !== mime)) return null
+    const name = preview ? 'preview' + extname(source).toLowerCase() : basename(source)
+    return { kind: 'file', name, blob: new Blob([new Uint8Array(bytes.subarray(0, offset))], { type: mime }) }
   } catch { return null }
   finally { await file?.close().catch(() => {}) }
 }

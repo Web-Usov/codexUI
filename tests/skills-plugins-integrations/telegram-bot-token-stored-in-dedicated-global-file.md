@@ -37,7 +37,7 @@
 8. For history formatting, include a literal user message `**example**` and an assistant reply with over 3500 characters of filler followed by ``Compare `one_id` and `two_more_ids`.``, a line of three hyphens, a heading, bold text and a link with underscores in its URL. Check both the picker and `/history`. In the fixture, reject the first HTML send with a Telegram entity error.
 
 #### Expected results
-- When enabled, each completed commentary or partial answer arrives once, in order, before the final answer. No deltas, reasoning items, tool output, repeated progress on cancellation or messages from unmapped threads arrive.
+- When enabled, each completed commentary or partial answer arrives once, in order, before the final answer. No deltas, reasoning items, command output, repeated progress on cancellation or messages from unmapped threads arrive.
 - With progress enabled, every chunk starts with 🟡 for updates or 🟢 for the final reply followed by the bold Codex thread title. The body starts on the next line. Progress prose is italicized and code stays monospaced. After renaming, the header shows the updated title. Links and final Markdown retain their formatting. Commands and final replies with progress disabled have no markers.
 - The picker and `/history` show the same recent entries in order. Check 🔵 for user messages, 🟡 for progress, ❓ for structured questions and 🟢 for final or legacy replies. No role labels are added. A long preview fits in one message with up to 12 entries and keeps the first visible icon after truncation. An empty thread keeps its existing notice.
 - Both identifiers stay monospaced, the divider is visible, the heading and emphasis are bold and the link target stays intact. A rejected HTML preview falls back to readable text with the URL, without heading or bold markers. Check literal user text separately in a short preview where it fits.
@@ -45,6 +45,22 @@
 
 #### Rollback/Cleanup
 - Uncheck the option and save. Discard only the isolated test home and fixture data.
+
+### Image previews during Telegram progress
+
+#### Prerequisites
+- Use a disposable Codex home, the packaged CLI and a real app-server on isolated loopback with a synthetic model and Bot API. Use two different test PNGs and a mapped test chat. Limit the check to five minutes. Keep live credentials and chats out of the test.
+
+#### Steps
+1. In Settings → Telegram, verify the help text mentions image previews in both light and dark themes. Enable **Receive progress messages** and start a turn with commentary, two successive `view_image` calls, another progress update and a final answer. Compare the completed `imageView` items with the multipart requests. Request `/history` afterwards.
+2. Repeat with progress disabled. In the notification fixture, replay a completed item, hide one item, remove one file and switch the chat to a different thread while an image is queued.
+
+#### Expected results
+- With progress on, each visible preview arrives once between the text updates with 🟡 and the bold thread title. The uploads match the source bytes. The final reply arrives once. History does not upload the images again.
+- Disabled, hidden, duplicate and stale previews cause no uploads. A missing file never exposes its path or prevents the final reply.
+
+#### Rollback/Cleanup
+- Stop the isolated processes and discard only their temporary home and test files.
 
 ### Feature: Web prompts, Telegram attachments, dictation and interactive answers
 
