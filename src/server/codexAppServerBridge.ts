@@ -5842,6 +5842,29 @@ function curlImpersonatePost(
   })
 }
 
+const TRANSCRIBE_URL = 'https://chatgpt.com/backend-api/transcribe'
+
+async function transcribeTelegramVoice(bytes: Buffer, mime?: string): Promise<string> {
+  const auth = await readCodexAuth()
+  if (!auth) throw new Error('Dictation requires a signed-in account')
+  const format = mime?.split(';')[0]
+  const [type, extension] = format === 'audio/mpeg' ? ['audio/mpeg', 'mp3']
+    : format === 'audio/mp4' || format === 'audio/x-m4a' ? ['audio/mp4', 'm4a'] : ['audio/ogg', 'ogg']
+  const body = new FormData()
+  body.append('file', new Blob([new Uint8Array(bytes)], { type }), 'codex.' + extension)
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${auth.accessToken}`,
+    originator: 'Codex Desktop',
+    'User-Agent': `Codex Desktop/0.1.0 (${process.platform}; ${process.arch})`,
+  }
+  if (auth.accountId) headers['ChatGPT-Account-Id'] = auth.accountId
+  const result = await fetch(TRANSCRIBE_URL, {
+    method: 'POST', headers, body, redirect: 'error', signal: AbortSignal.timeout(45_000),
+  })
+  if (!result.ok) throw new Error('Dictation failed')
+  return readNonEmptyString(asRecord(await result.json())?.text)
+}
+
 async function proxyTranscribe(
   body: Buffer,
   contentType: string,
@@ -5860,15 +5883,15 @@ async function proxyTranscribe(
   const postFn = curlImpersonateAvailable !== false ? curlImpersonatePost : httpPost
   let result: { status: number; body: string }
   try {
-    result = await postFn('https://chatgpt.com/backend-api/transcribe', chatgptHeaders, body)
+    result = await postFn(TRANSCRIBE_URL, chatgptHeaders, body)
   } catch {
-    result = await httpPost('https://chatgpt.com/backend-api/transcribe', chatgptHeaders, body)
+    result = await httpPost(TRANSCRIBE_URL, chatgptHeaders, body)
   }
 
   if (result.status === 403 && result.body.includes('cf_chl')) {
     if (curlImpersonateAvailable !== false && postFn !== curlImpersonatePost) {
       try {
-        const ciResult = await curlImpersonatePost('https://chatgpt.com/backend-api/transcribe', chatgptHeaders, body)
+        const ciResult = await curlImpersonatePost(TRANSCRIBE_URL, chatgptHeaders, body)
         if (ciResult.status !== 403) return ciResult
       } catch {}
     }
@@ -6931,6 +6954,7 @@ export function createTelegramThreadBridge(appServer: Pick<AppServerProcess, 'rp
       : appServer.rpc(method, params),
     onNotification: listener => appServer.onNotification(listener),
   }, {
+    transcribeVoice: transcribeTelegramVoice,
     readThreadTitle: async (threadId) => {
       // Match the sidebar's precedence without merging the entire title index.
       const indexed = (await readThreadTitlesFromSessionIndex()).titles[threadId]

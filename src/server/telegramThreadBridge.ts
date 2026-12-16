@@ -36,6 +36,7 @@ type AppServerLike = {
 }
 
 type TelegramThreadBridgeOptions = {
+  transcribeVoice?: (data: Buffer, mime?: string) => Promise<string>
   readThreadTitle?: (threadId: string) => Promise<string>
   onChatSeen?: (chatId: number) => void
 }
@@ -262,6 +263,7 @@ export class TelegramThreadBridge {
   private pollingTask: Promise<void> | null = null
   private nextUpdateOffset = 0
   private lastError = ''
+  private readonly transcribeVoice?: TelegramThreadBridgeOptions['transcribeVoice']
   private readonly readThreadTitle?: TelegramThreadBridgeOptions['readThreadTitle']
   private readonly onChatSeen?: (chatId: number) => void
 
@@ -277,6 +279,7 @@ export class TelegramThreadBridge {
     )
     this.onChatSeen = options.onChatSeen
     this.readThreadTitle = options.readThreadTitle
+    this.transcribeVoice = options.transcribeVoice
   }
 
   start(): void {
@@ -602,12 +605,21 @@ export class TelegramThreadBridge {
         const bytes = await downloadTelegramFile(file, token, async id =>
           (await this.callTelegramApi('getFile', { file_id: id })).result)
         if (!this.active || this.token !== token || !this.isAllowedSender(senderId)) return
-        params = await telegramAttachment(message, file, bytes)
+        if (message.voice) {
+          const transcript = (await this.transcribeVoice?.(bytes, file.mime_type))?.trim()
+          if (!transcript) throw new Error('Empty transcription')
+          const prompt = [message.caption?.trim(), transcript].filter(Boolean).join('\n\n')
+          params = { input: [{ type: 'text', text: prompt }] }
+        } else {
+          params = await telegramAttachment(message, file, bytes)
+        }
       } catch (error) {
         if (token !== this.token) return
         await this.sendTelegramMessage(chatId, error instanceof TelegramFileTooLarge
           ? 'Файл превышает лимит Telegram в 20 МБ.'
-          : 'Не удалось получить файл. Попробуйте отправить его ещё раз.')
+          : message.voice
+            ? 'Не удалось распознать голосовое сообщение. Проверьте диктовку в Codex UI или отправьте текст.'
+            : 'Не удалось получить файл. Попробуйте отправить его ещё раз.')
         return
       }
     }

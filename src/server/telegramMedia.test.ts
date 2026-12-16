@@ -24,7 +24,7 @@ it('bounds Telegram downloads and rejects unsafe paths before fetching', async (
   await expect(downloadTelegramFile(file, 'fixture', async () => ({ file_path: 'docs/ok' }))).rejects.toThrow(TelegramFileTooLarge)
 })
 
-async function receive(message: object, sender = 42) {
+async function receive(message: object, sender = 42, transcribeVoice?: (data: Buffer, mime?: string) => Promise<string>) {
   vi.stubEnv('TELEGRAM_BOT_TOKEN', 'fixture')
   vi.stubEnv('TELEGRAM_ALLOWED_USER_IDS', '42')
   const rpc = vi.fn().mockResolvedValue({})
@@ -46,7 +46,7 @@ async function receive(message: object, sender = 42) {
     if (url.endsWith('/sendMessage')) sent.push(JSON.parse(String(init.body)).text)
     return Response.json({ ok: true })
   })
-  const bridge = new TelegramThreadBridge({ rpc, onNotification: () => () => {} })
+  const bridge = new TelegramThreadBridge({ rpc, onNotification: () => () => {} }, { transcribeVoice })
   bridge.connectThread('one', 77)
   try {
     await vi.waitFor(() => expect(polls).toBe(2))
@@ -82,4 +82,21 @@ it.each([true, false])('stores a private attachment and treats the caption as te
   } finally {
     await rm(dirname(path), { recursive: true })
   }
+})
+
+it('passes voice notes to dictation once, treating transcribed commands as user text', async () => {
+  const transcribe = vi.fn().mockResolvedValue(' /newthread ')
+  const { rpc } = await receive({ voice: { file_id: 'voice', mime_type: 'audio/ogg' } }, 42, transcribe)
+  expect(transcribe.mock.calls).toEqual([[Buffer.from('fixture file'), 'audio/ogg']])
+  expect(rpc.mock.calls).toEqual([['turn/start', { threadId: 'one', input: [{ type: 'text', text: '/newthread' }] }]])
+})
+
+it.each(['empty', 'error'])('does not send an empty turn or expose dictation diagnostics (%s)', async mode => {
+  const { sent, rpc } = await receive({ voice: file }, 42, async () => {
+    if (mode === 'error') throw new Error('private data')
+    return ' '
+  })
+  expect(sent.at(-1)).toContain('Не удалось распознать')
+  expect(sent.join('')).not.toContain('private data')
+  expect(rpc).not.toHaveBeenCalled()
 })
