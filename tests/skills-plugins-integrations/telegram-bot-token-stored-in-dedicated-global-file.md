@@ -31,7 +31,7 @@
 2. Run a task that produces a visible commentary message, a tool event and a final answer. Check that only the answer arrives.
 3. Check **Receive progress messages**, save, reload, and confirm the checkbox stays checked. Repeat the task from the browser and from Telegram.
 4. Request an update containing a link and inline code, followed by a long final answer. Rename the thread, repeat the task and check the new title. Then send `/current`.
-5. Restart the test app, reconnect the chat, and repeat. Try a turn with commentary followed by cancellation, then a different unmapped thread.
+5. Restart the test app and Codex app-server with the same isolated home. Do not open the saved thread in a browser. Use `/threads` in Telegram, select that thread, wait for the history, then send a unique message. Repeat with `/thread <id>` after another restart. Check the original thread for exactly one new user message and one final reply. Try a turn with commentary followed by cancellation, then a different unmapped thread.
 6. Uncheck the option, save and repeat step 2 without restarting.
 
 #### Expected results

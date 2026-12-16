@@ -6903,6 +6903,29 @@ type SharedBridgeState = {
 const SHARED_BRIDGE_KEY = '__codexRemoteSharedBridge__'
 const SHARED_BRIDGE_VERSION = 'experimental-api-v2'
 
+export function createTelegramThreadBridge(appServer: Pick<AppServerProcess, 'rpc' | 'onNotification'>): TelegramThreadBridge {
+  return new TelegramThreadBridge({
+    // Reading history does not load a saved thread into a restarted app-server.
+    // Use the browser's one-shot resume path for sends, keeping list/read unchanged.
+    rpc: (method, params) => method === 'turn/start'
+      ? callRpcWithArchiveRecovery(appServer, method, params)
+      : appServer.rpc(method, params),
+    onNotification: listener => appServer.onNotification(listener),
+  }, {
+    readThreadTitle: async (threadId) => {
+      // Match the sidebar's precedence without merging the entire title index.
+      const indexed = (await readThreadTitlesFromSessionIndex()).titles[threadId]
+      if (indexed) return indexed
+      const local = (await readThreadTitleCache()).titles[threadId]
+      if (local) return local
+      return readThreadDisplayName(await appServer.rpc('thread/read', { threadId, includeTurns: false }))
+    },
+    onChatSeen: (chatId) => {
+      void rememberTelegramChatId(chatId).catch(() => {})
+    },
+  })
+}
+
 function getSharedBridgeState(): SharedBridgeState {
   const globalScope = globalThis as typeof globalThis & {
     [SHARED_BRIDGE_KEY]?: SharedBridgeState
@@ -6927,19 +6950,7 @@ function getSharedBridgeState(): SharedBridgeState {
     terminalManager,
     methodCatalog: new MethodCatalog(),
     backendQueueProcessor,
-    telegramBridge: new TelegramThreadBridge(appServer, {
-      readThreadTitle: async (threadId) => {
-        // Match the sidebar's precedence without merging the entire title index.
-        const indexed = (await readThreadTitlesFromSessionIndex()).titles[threadId]
-        if (indexed) return indexed
-        const local = (await readThreadTitleCache()).titles[threadId]
-        if (local) return local
-        return readThreadDisplayName(await appServer.rpc('thread/read', { threadId, includeTurns: false }))
-      },
-      onChatSeen: (chatId) => {
-        void rememberTelegramChatId(chatId).catch(() => {})
-      },
-    }),
+    telegramBridge: createTelegramThreadBridge(appServer),
   }
   globalScope[SHARED_BRIDGE_KEY] = created
   return created
