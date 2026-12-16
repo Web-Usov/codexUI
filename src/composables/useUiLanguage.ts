@@ -5,6 +5,12 @@ export type UiLanguage = 'en' | 'zh-CN' | 'ru'
 const UI_LANGUAGE_STORAGE_KEY = 'codex-web-local.ui-language.v1'
 
 const zhCN: Record<string, string> = {
+  'Model for technical requests': '技术请求模型',
+  'Same as chat': '与聊天相同',
+  'Used for new chat titles. Runs separately from the conversation.': '用于新聊天标题，独立于对话运行。',
+  'Could not load technical model': '无法加载技术请求模型',
+  'Could not save technical model': '无法保存技术请求模型',
+
   'Clear the input before editing a queued message.': '请先清空输入框，再编辑排队消息。',
   'Attachments': '附件',
   'Clear the input before restoring.': '请先清空输入框。',
@@ -103,6 +109,8 @@ const zhCN: Record<string, string> = {
   'Allowed Telegram user IDs': '允许的 Telegram 用户 ID',
   'Put one Telegram user ID per line or separate them with commas. Use `*` to allow all Telegram users. Unauthorized users will see their own ID in the rejection message so they can copy it here.': '每行填写一个 Telegram 用户 ID，或用逗号分隔。使用 `*` 可允许所有 Telegram 用户。未授权用户会在拒绝消息中看到自己的 ID，方便复制到这里。',
   'Saving…': '保存中…',
+  'Receive progress messages': '接收进度消息',
+  'Each linked chat receives updates from its own thread before the final reply.': '每个已关联的聊天都会在最终回复之前收到对应对话的进度更新。',
   'Save Telegram config': '保存 Telegram 配置',
   'Context': '上下文',
   'Worktree name and version': '工作树名称和版本',
@@ -289,6 +297,7 @@ const zhCN: Record<string, string> = {
   'Decline': '拒绝',
   'Continue': '继续',
   'Other answer': '其他答案',
+  'Codex is still working': 'Codex 仍在工作',
   'Fail Tool Call': '使工具调用失败',
   'Success (Empty)': '成功（空结果）',
   'Return Empty Result': '返回空结果',
@@ -463,6 +472,12 @@ const zhCN: Record<string, string> = {
 }
 
 const ru: Record<string, string> = {
+  'Model for technical requests': 'Модель для технических запросов',
+  'Same as chat': 'Как в чате',
+  'Used for new chat titles. Runs separately from the conversation.': 'Для названий новых чатов. Работает отдельно от диалога.',
+  'Could not load technical model': 'Не удалось загрузить модель для технических запросов',
+  'Could not save technical model': 'Не удалось сохранить модель для технических запросов',
+
   'Clear the input before editing a queued message.': 'Чтобы изменить сообщение в очереди, освободите поле ввода.',
   'Attachments': 'Вложения',
   'Clear the input before restoring.': 'Чтобы восстановить сообщение, освободите поле ввода.',
@@ -566,8 +581,10 @@ const ru: Record<string, string> = {
   'Telegram': 'Telegram',
   'Bot token': 'Токен бота',
   'Allowed Telegram user IDs': 'Разрешенные ID пользователей Telegram',
-  'Put one Telegram user ID per line or separate them with commas. Use `*` to allow all Telegram users. Unauthorized users will see their own ID in the rejection message so they can copy it here.': 'Укажите по одному Telegram user ID в строке или разделите их запятыми. Используйте `*`, чтобы разрешить всех пользователей Telegram. Неавторизованные пользователи увидят свой ID в сообщении об отказе и смогут скопировать его сюда.',
+  'Put one Telegram user ID per line or separate them with commas. Use `*` to allow all Telegram users. Unauthorized users will see their own ID in the rejection message so they can copy it here.': 'Укажите ID через запятую или по одному в строке. Знак * разрешает доступ всем. При отказе бот покажет пользователю его ID.',
   'Saving…': 'Сохранение...',
+  'Receive progress messages': 'Получать промежуточные сообщения',
+  'Each linked chat receives updates from its own thread before the final reply.': 'Каждый чат будет получать обновления по своей сессии.',
   'Save Telegram config': 'Сохранить настройки Telegram',
   'Context': 'Контекст',
   'Worktree name and version': 'Имя worktree и версия',
@@ -754,6 +771,7 @@ const ru: Record<string, string> = {
   'Decline': 'Отклонить',
   'Continue': 'Продолжить',
   'Other answer': 'Другой ответ',
+  'Codex is still working': 'Codex продолжает работу',
   'Fail Tool Call': 'Завершить вызов инструмента ошибкой',
   'Success (Empty)': 'Успех (пусто)',
   'Return Empty Result': 'Вернуть пустой результат',

@@ -174,7 +174,21 @@ Bot commands:
 - `/whoami` show your Telegram user/chat IDs and authorization state
 - `/help` show command reference
 
-Outgoing assistant messages are sent with Telegram `parse_mode=HTML` for formatting, with automatic plain-text fallback if HTML delivery fails.
+After you pick a thread from `/threads`, the bot shows the same recent history as `/history`. Each entry starts with 🔵 for your messages, 🟡 for progress, ❓ for interactive questions or 🟢 for final replies and older replies without a phase. The preview fits up to 12 entries in one message, even when live progress is off.
+
+In **Settings → Telegram**, enable **Receive progress messages** and save to forward completed Codex progress updates to all linked chats, each for its own thread. This is off by default. With updates enabled, each message begins with 🟡 for progress or 🟢 for the final reply, followed by the Codex thread title in bold. The body starts on the next line. Progress text is italicized. Only assistant messages marked as commentary or partial answers are forwarded early. Models without phase labels still send just the final reply. Streaming fragments, reasoning events and tool output are excluded.
+
+A linked chat also receives accepted WebUI prompts (🔵), including queued prompts when they start. Only link trusted chats. This shares the user's text even when progress is off. Telegram-originated prompts are not echoed. Documents and photos become Codex attachments. Only the caption, if present, supplies the prompt. An uncaptioned upload leaves the request empty, just like in the WebUI. Downloads are limited to 20 MB per file. Voice notes are sent to the Codex dictation service using the signed-in account. Their transcript is submitted as text. Audio sent as a file remains an attachment.
+
+For structured asynchronous questions (❓), choose an option or type an answer above the WebUI composer and press **Send**. In Telegram, tap an inline option or use **Reply** on the question to type your answer. Multiple questions are asked in sequence in Telegram. The first complete response from either client goes to the running turn. The controls expire when the turn ends. Ordinary messages and permission approvals are separate.
+
+In **Settings → Model for technical requests**, select the model used to generate short names for new chats. **Same as chat** uses the conversation model. The selection is saved per provider and applies to WebUI and Telegram. Naming runs once in the background after the first text prompt is accepted; it does not add a message to the conversation. Manual names are preserved. If generation fails, the initial title remains.
+
+Final replies use Telegram [Rich Messages](https://core.telegram.org/bots/api#sendrichmessage). Text and images appear in order inside one post, with the thread title shown once when progress is enabled. Rich Markdown supports headings, lists, tables and code. Progress updates and mirrored prompts still use regular messages.
+
+Absolute local paths and `file://` images are uploaded with the post. Telegram fetches HTTPS images directly. GIF and SVG files use document blocks. The bridge handles up to eight images per reply and 10 MiB per local image. Missing images get a notice. Image examples in code and user prompts stay literal.
+
+The thread picker and `/history` show one rich preview of up to 12 recent entries within a 3500-character budget. The preview shows image labels without reopening old files. Telegram receives the previous message format if a post exceeds the bridge's 32,768-character limit or Telegram explicitly rejects the format or upload. A timeout, rate limit or ambiguous server response does not trigger a second delivery.
 
 ---
 

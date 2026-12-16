@@ -19,3 +19,77 @@
 
 #### Rollback/Cleanup
 - Remove `~/.codex/telegram-bridge.json` to clear saved Telegram token.
+
+### Feature: Optional Telegram progress messages
+
+#### Prerequisites
+- Use an isolated `CODEX_HOME` and a test bot with one allowlisted test chat, or a local Telegram API fixture. Do not copy production credentials. Use only synthetic text.
+- For a local smoke test, use loopback, an isolated Codex app-server and a scripted model response. Check event phases and delivery order within five minutes. Stop test processes after the run.
+
+#### Steps
+1. Open Settings → Telegram with an older configuration lacking `sendProgress`. Verify that **Receive progress messages** is unchecked. Map the chat with `/thread <id>`.
+2. Run a task that produces a visible commentary message, a tool event and a final answer. Check that the only assistant message is the final answer.
+3. Check **Receive progress messages**, save, reload, and confirm the checkbox stays checked. Repeat the task from the browser and from Telegram.
+4. Request an update containing a link and inline code, followed by a long final answer. Rename the thread, repeat the task and check the new title. Then send `/current`.
+5. Restart the test app and Codex app-server with the same isolated home. Do not open the saved thread in a browser. Use `/threads` in Telegram, select that thread, wait for the history, then send a unique message. Repeat with `/thread <id>` after another restart. Check the original thread for exactly one new user message and one final reply. Try a turn with commentary followed by cancellation, then a different unmapped thread.
+6. Uncheck the option, save and repeat step 2 without restarting.
+7. Pick a thread containing user text, progress, an interactive question and a final reply from `/threads`. Run `/history` before sending another prompt. Repeat with a long thread, an empty thread and a legacy reply without a phase.
+8. For history formatting, include a literal user message `**example**` and an assistant reply with over 3500 characters of filler followed by ``Compare `one_id` and `two_more_ids`.``, a line of three hyphens, a heading, bold text and a link with underscores in its URL. Check both the picker and `/history`. In the fixture, reject the first HTML send with a Telegram entity error.
+
+#### Expected results
+- When enabled, each completed commentary or partial answer arrives once, in order, before the final answer. No deltas, reasoning items, tool output, repeated progress on cancellation or messages from unmapped threads arrive.
+- With progress enabled, every chunk starts with 🟡 for updates or 🟢 for the final reply followed by the bold Codex thread title. The body starts on the next line. Progress prose is italicized and code stays monospaced. After renaming, the header shows the updated title. Links and final Markdown retain their formatting. Commands and final replies with progress disabled have no markers.
+- The picker and `/history` show the same recent entries in order. Check 🔵 for user messages, 🟡 for progress, ❓ for structured questions and 🟢 for final or legacy replies. No role labels are added. A long preview fits in one message with up to 12 entries and keeps the first visible icon after truncation. An empty thread keeps its existing notice.
+- Both identifiers stay monospaced, the divider is visible, the heading and emphasis are bold and the link target stays intact. A rejected HTML preview falls back to readable text with the URL, without heading or bold markers. Check literal user text separately in a short preview where it fits.
+- The setting applies to every mapped chat for the bot. Each chat receives only its own thread. Saving chat IDs preserves the setting. The final answer arrives once in either mode.
+
+#### Rollback/Cleanup
+- Uncheck the option and save. Discard only the isolated test home and fixture data.
+
+### Feature: Web prompts, Telegram attachments, dictation and interactive answers
+
+#### Prerequisites
+- Use the isolated setup above with a synthetic Telegram API and model, a dummy dictation response, and two test threads. Use only disposable test files. Check each local scenario within five minutes and inspect the packed CLI on loopback.
+
+#### Steps
+1. Map one thread. Send a uniquely named prompt from the browser, then queue another. Send a third prompt from Telegram and a fourth in the unmapped thread.
+2. Send a document and a photo without captions. Inspect both user messages in the WebUI and compare with uploads made there without text. Repeat with captions, including `/newthread`. Send a voice note, an oversized file and a voice note with an empty transcription. Repeat with an unauthorized sender.
+3. Produce an asynchronous question during a running turn. Refresh the browser, select an option and send it. Repeat with a custom answer in Telegram, a multi-question prompt, a thread change and a cancelled turn. Try an old button after answering in the other client.
+
+#### Expected results
+- Only accepted browser prompts in the linked thread are mirrored once with a blue marker. Telegram messages do not echo. Generated attachment paths are omitted.
+- Each valid attachment reaches the selected thread once. Without a caption the user request is empty. With a caption only that text appears as the request, even if it looks like a bot command. The voice note arrives as text. Failures are reported without starting a turn or exposing credentials. Unauthorized users cannot download files or submit answers.
+- Both clients can answer while work continues. Only one answer is accepted for the original turn. Old buttons cannot start a turn or affect another thread.
+
+#### Rollback/Cleanup
+- Disconnect the test bot. Stop the isolated CLI and discard the test home and uploaded test files.
+
+
+### Feature: Telegram Rich Messages for final replies and history
+
+#### Prerequisites
+- Use an isolated `CODEX_HOME`, a test bot/chat or local Bot API fixture, and disposable PNG/JPEG/WebP files up to 10 MiB. Keep production credentials separate.
+- Link one thread to two test chats. Keep a second thread unmapped. Use a uniquely named TestChat prompt for the browser check.
+
+#### Steps
+1. Produce an assistant reply with text, `![Screenshot](/absolute/path/screenshot.png)`, then more text and an ordinary HTTPS link. Repeat with an angle-bracket path containing spaces and parentheses, a file URL, and an HTTPS image.
+2. Repeat as a progress message with progress enabled, then as a final response with progress disabled. Send duplicate completion events in the fixture.
+3. Include literal image Markdown inside inline and fenced code, and in a user prompt forwarded from WebUI.
+4. Test a missing file, an unsupported extension, a file larger than 10 MiB, a rejected photo upload, and an upload timeout. Change the thread mapping while an upload is pending.
+5. In TestChat, inspect the actual assistant row: the image loads and the normal link has correct href, title and text. Save `output/playwright/testchat-telegram-images-cjs.png`.
+6. With progress enabled, send a final reply containing two paragraphs separated by a local photo. Repeat with a table and 22,000 characters, then with over 32,768 characters. Select the thread again and request `/history`.
+7. Configure the fixture to reject `sendRichMessage` with a Bot API 400 or 404. Repeat with a timeout, a 429, and a 500. Change the mapping during a rejection and verify the other recipient still gets the reply.
+8. Select a thread with a multiline user message, two progress updates, a question with options and a final answer. Compare the preview on a phone with `/history` for the same thread.
+
+#### Expected results
+- One `sendRichMessage` contains the final text and photos in order. With progress enabled the title appears once above the post. Verify the photo caption, the matching media ID and multipart field, and the actual image bytes. HTTPS images are passed to Telegram without downloading them on the app server. Progress still uses regular messages.
+- A 22,000-character answer fits in one post. Oversized posts and explicit format rejections use the previous text and photo flow. A timeout, 429 or 500 never causes a second send. A remapped recipient gets no fallback.
+- Both history entry points send the same rich HTML preview with literal user text and image labels. Verify there are no repeated uploads, extra turns or new history reads.
+- Check for one blank line after the history heading and between consecutive messages, including consecutive updates. No extra gap should appear between question options or after the last entry.
+- One completed assistant item produces one delivery per mapped chat. Image bytes are loaded once for all recipients of that reply. User text and code examples remain literal.
+- A definite photo rejection permits a document fallback; GIF/SVG use documents directly. A timeout/network ambiguity never triggers a second media upload. Missing/unusable images produce an explicit unavailable notice and do not suppress the rest of the text. A stale mapping cannot send a fallback or later parts into another thread.
+- At most eight images are uploaded per reply, each at most 10 MiB. Excess image markup stays in the text. The cache exists only for that reply. Unmapped threads produce no Telegram traffic.
+- WebUI image rendering and regular link href/title/text remain correct.
+
+#### Rollback/Cleanup
+Revert the rich-message change to restore separate text and photo messages. Stop fixture processes and discard only isolated test files/homes. No migration is required.

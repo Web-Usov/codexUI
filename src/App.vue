@@ -301,6 +301,23 @@
                   @update:model-value="onProviderChange"
                 />
               </div>
+              <div class="sidebar-settings-row sidebar-settings-row--select sidebar-settings-technical-model" :title="t('Used for new chat titles. Runs separately from the conversation.')">
+                <span class="sidebar-settings-label">{{ t('Model for technical requests') }}</span>
+                <ComposerDropdown
+                  class="sidebar-settings-provider-dropdown"
+                  :model-value="technicalModelByProvider[activeProviderId] || ''"
+                  :options="technicalModelOptions"
+                  :placeholder="t('Same as chat')"
+                  :disabled="technicalModelLoading || technicalModelSaving || !activeProviderId"
+                  :enable-search="true"
+                  :search-placeholder="t('Search models...')"
+                  menu-align="end"
+                  @update:model-value="onTechnicalModelChange"
+                />
+              </div>
+              <div v-if="technicalModelError" class="sidebar-settings-row sidebar-settings-error" role="alert">
+                {{ t(technicalModelError) }}
+              </div>
               <div v-if="providerError" class="sidebar-settings-row sidebar-settings-error">
                 <span>{{ providerError }}</span>
                 <a class="visible-error-feedback" :href="feedbackMailto" @click="prepareFeedbackLink($event, providerError)">{{ t('Send feedback') }}</a>
@@ -491,6 +508,13 @@
                 </label>
                 <div class="sidebar-settings-field-help">
                   {{ t('Put one Telegram user ID per line or separate them with commas. Use `*` to allow all Telegram users. Unauthorized users will see their own ID in the rejection message so they can copy it here.') }}
+                </div>
+                <label class="sidebar-settings-telegram-progress">
+                  <input v-model="telegramSendProgressDraft" type="checkbox" :disabled="isTelegramSaving">
+                  <span>{{ t('Receive progress messages') }}</span>
+                </label>
+                <div class="sidebar-settings-field-help">
+                  {{ t('Each linked chat receives updates from its own thread before the final reply.') }}
                 </div>
                 <div v-if="telegramConfigError" class="sidebar-settings-telegram-error">
                   <span>{{ telegramConfigError }}</span>
@@ -1061,8 +1085,14 @@
                     @hide="onHideSelectedThreadTerminal"
                     @terminal-focus-change="onTerminalFocusChange"
                   />
+                  <AsyncQuestionForm
+                    v-if="selectedThreadPendingRequest?.method === 'codexui/asyncQuestions'"
+                    :key="selectedThreadPendingRequest.id"
+                    :request="selectedThreadPendingRequest"
+                    :respond="respondToPendingServerRequest"
+                  />
                   <ThreadPendingRequestPanel
-                    v-if="selectedThreadPendingRequest"
+                    v-else-if="selectedThreadPendingRequest"
                     :request="selectedThreadPendingRequest"
                     :request-count="selectedThreadServerRequests.length"
                     :has-queue-above="selectedThreadQueuedMessages.length > 0"
@@ -1248,6 +1278,7 @@ import SidebarThreadTree from './components/sidebar/SidebarThreadTree.vue'
 import ContentHeader from './components/content/ContentHeader.vue'
 import SubagentPanel from './components/content/SubagentPanel.vue'
 import ThreadComposer from './components/content/ThreadComposer.vue'
+import AsyncQuestionForm from './components/content/AsyncQuestionForm.vue'
 import ThreadPendingRequestPanel from './components/content/ThreadPendingRequestPanel.vue'
 import QueuedMessages from './components/content/QueuedMessages.vue'
 import RateLimitStatus from './components/content/RateLimitStatus.vue'
@@ -1285,6 +1316,9 @@ import {
   completeCodexLogin,
   createLocalDirectory,
   getFirstLaunchPluginsCardPreference,
+  getTechnicalModelPreferences,
+  getAvailableModelIds,
+  saveTechnicalModelPreference,
   getHomeDirectory,
   getTelegramConfig,
   getProjectRootSuggestion,
@@ -1505,6 +1539,8 @@ const {
   selectedThreadId,
   availableCollaborationModes,
   availableModelIds,
+  activeProviderId,
+  availableModelProviderId,
   availableModelMetadata,
   availableModelReasoningMetadata,
   selectedCollaborationMode,
@@ -1736,6 +1772,42 @@ const freeModeCustomKeyMasked = ref<string | null>(null)
 const freeModeCustomKeySaving = ref(false)
 const providerError = ref('')
 const selectedProvider = ref<'codex' | 'openrouter' | 'opencode-zen' | 'custom'>('codex')
+const technicalModelByProvider = ref<Record<string, string>>({})
+const technicalModelLoading = ref(true)
+const technicalModelSaving = ref(false)
+const technicalModelError = ref('')
+const technicalModelCatalog = ref<{ provider: string; ids: string[] } | null>(null)
+const technicalModelOptions = computed(() => {
+  const ids = [...(availableModelProviderId.value === activeProviderId.value ? availableModelIds.value
+    : technicalModelCatalog.value?.provider === activeProviderId.value ? technicalModelCatalog.value.ids : [])]
+  const saved = technicalModelByProvider.value[activeProviderId.value]
+  if (saved && !ids.includes(saved)) ids.unshift(saved)
+  return [{ value: '', label: t('Same as chat') }, ...ids.map(id => ({ value: id, label: id }))]
+})
+async function loadTechnicalModelPreferences(): Promise<void> {
+  technicalModelLoading.value = true
+  try {
+    technicalModelByProvider.value = await getTechnicalModelPreferences()
+    const provider = activeProviderId.value
+    if (provider && availableModelProviderId.value !== provider) {
+      technicalModelCatalog.value = { provider, ids: await getAvailableModelIds({ providerId: provider }) }
+    }
+    technicalModelError.value = ''
+  } catch { technicalModelError.value = 'Could not load technical model' }
+  finally { technicalModelLoading.value = false }
+}
+async function onTechnicalModelChange(model: string): Promise<void> {
+  const provider = activeProviderId.value
+  technicalModelSaving.value = true
+  try {
+    await saveTechnicalModelPreference(provider, model)
+    technicalModelByProvider.value = { ...technicalModelByProvider.value, [provider]: model }
+    technicalModelError.value = ''
+  } catch { technicalModelError.value = 'Could not save technical model' }
+  finally { technicalModelSaving.value = false }
+}
+watch([isSettingsOpen, activeProviderId], ([open]) => { if (open) void loadTechnicalModelPreferences() })
+
 const providerDropdownOptions = computed(() => [
   { value: 'codex', label: t('Codex') },
   { value: 'openrouter', label: t('OpenRouter') },
@@ -1751,6 +1823,7 @@ const opencodeZenKey = ref('')
 const isTelegramConfigOpen = ref(false)
 const telegramBotTokenDraft = ref('')
 const telegramAllowedUserIdsDraft = ref('')
+const telegramSendProgressDraft = ref(false)
 const telegramConfigError = ref('')
 const isTelegramSaving = ref(false)
 const isCreateFolderOpen = ref(false)
@@ -1861,7 +1934,8 @@ const composerThreadContextId = computed(() => (isHomeRoute.value ? '__new-threa
 const composerSelectedModelId = computed(() => readModelIdForThread(composerThreadContextId.value))
 const selectedThreadPendingRequest = computed<UiServerRequest | null>(() => {
   const rows = selectedThreadServerRequests.value
-  return rows.length > 0 ? rows[rows.length - 1] : null
+  // Non-blocking questions must never hide an approval or a blocking input request.
+  return rows.filter(row => row.method !== 'codexui/asyncQuestions').at(-1) ?? rows.at(-1) ?? null
 })
 const composerCwd = computed(() => {
   if (isHomeRoute.value) return newThreadCwd.value.trim()
@@ -2439,6 +2513,7 @@ async function refreshTelegramConfig(): Promise<void> {
   try {
     const config = await getTelegramConfig()
     telegramBotTokenDraft.value = config.botToken
+    telegramSendProgressDraft.value = config.sendProgress
     telegramAllowedUserIdsDraft.value = config.allowedUserIds.map((value) => String(value)).join('\n')
     telegramConfigError.value = ''
   } catch (error) {
@@ -2478,7 +2553,7 @@ async function saveTelegramConfig(): Promise<void> {
   isTelegramSaving.value = true
   telegramConfigError.value = ''
   try {
-    await configureTelegramBot(botToken, allowedUserIds)
+    await configureTelegramBot(botToken, allowedUserIds, telegramSendProgressDraft.value)
     telegramAllowedUserIdsDraft.value = allowedUserIds.map((value) => String(value)).join('\n')
     await Promise.all([
       refreshTelegramConfig(),
@@ -5910,8 +5985,13 @@ async function loadWorktreeBranches(sourceCwd: string): Promise<void> {
   @apply flex items-center gap-2 pl-6 pr-3 pb-2.5 pt-1 text-[13px] text-zinc-600 cursor-pointer hover:text-zinc-900;
 }
 
+.sidebar-settings-telegram-progress {
+  @apply mt-3 flex cursor-pointer items-center gap-2 text-[13px] font-medium text-zinc-700;
+}
+
+.sidebar-settings-telegram-progress input,
 .sidebar-settings-sound input {
-  @apply size-3.5 accent-zinc-800 cursor-pointer;
+  @apply size-3.5 shrink-0 accent-zinc-800 cursor-pointer;
 }
 
 .sidebar-settings-telegram-panel {

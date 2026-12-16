@@ -37,7 +37,8 @@ it.each([true, false])('only restores a turn when turn/start fails (accepted = %
     if (method === 'turn/start' && !accepted) throw new Error('Rejected')
     return {}
   })
-  const processor = new BackendQueueProcessor({ onNotification: () => () => undefined, rpc } as never)
+  const telegram = { forwardWebMessage: vi.fn() }
+  const processor = new BackendQueueProcessor({ onNotification: () => () => undefined, rpc } as never, telegram)
   try {
     const tail = vi.spyOn(processor as unknown as { hasQueuedTurns: (id: string) => Promise<boolean> }, 'hasQueuedTurns')
       .mockRejectedValueOnce(new Error('Transient queue read failure'))
@@ -46,6 +47,7 @@ it.each([true, false])('only restores a turn when turn/start fails (accepted = %
     await writeFile(file, JSON.stringify({ 'thread-queue-state': { chat } }))
     await processor.processThreadQueue('chat')
     expect(rpc.mock.calls.filter(([method]) => method === 'turn/start')).toHaveLength(1)
+    expect(telegram.forwardWebMessage.mock.calls).toEqual(accepted ? [['chat', 'first']] : [])
     expect(tail).toHaveBeenCalledTimes(accepted ? 1 : 0)
     expect(retry).toHaveBeenCalledWith('chat')
     const messages = JSON.parse(await readFile(file, 'utf8'))['thread-queue-state'].chat

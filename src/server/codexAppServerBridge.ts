@@ -16,9 +16,12 @@ import { buildAppServerArgs } from './appServerRuntimeConfig.js'
 import { callRpcWithRateLimitDecodeRecovery } from './rateLimitDecodeRecovery.js'
 import { normalizeReasoningEffort } from '../utils/reasoningEffort.js'
 import { makeThreadTitle } from '../utils/threadTitle.js'
+import { TechnicalTitles, readTechnicalModels, saveTechnicalModel } from './technicalTasks.js'
 import { createJsonRpcLineReader } from './jsonRpcLineReader.js'
 import { handleReviewRoutes } from './reviewGit.js'
 import { handleSkillsRoutes } from './skillsRoutes.js'
+import { buildTextWithAttachments } from './turnAttachments.js'
+import { AsyncQuestions } from './asyncQuestions.js'
 import { TelegramThreadBridge } from './telegramThreadBridge.js'
 import {
   getRandomFreeKey,
@@ -2449,7 +2452,7 @@ function readNonEmptyString(value: unknown): string {
   return typeof value === 'string' && value.trim().length > 0 ? value : ''
 }
 
-function readThreadArchiveFallbackName(threadReadResult: unknown): string {
+function readThreadDisplayName(threadReadResult: unknown): string {
   const record = asRecord(threadReadResult)
   const thread = asRecord(record?.thread)
   return (
@@ -2510,7 +2513,7 @@ export async function callRpcWithArchiveRecovery(
 
     await appServer.rpc('thread/name/set', {
       threadId,
-      name: readThreadArchiveFallbackName(threadReadResult),
+      name: readThreadDisplayName(threadReadResult),
     })
     return appServer.rpc(method, params ?? null)
   }
@@ -4951,6 +4954,7 @@ let sessionIndexThreadTitleCacheState: SessionIndexThreadTitleCacheState = {
 }
 
 type TelegramBridgeConfigState = {
+  sendProgress: boolean
   botToken: string
   chatIds: number[]
   allowedUserIds: Array<number | '*'>
@@ -5272,15 +5276,6 @@ function extractLocalImagePathFromUrl(value: string): string | null {
   } catch {
     return null
   }
-}
-
-function buildTextWithAttachments(prompt: string, files: StoredQueuedMessage['fileAttachments']): string {
-  if (files.length === 0) return prompt
-  let prefix = '# Files mentioned by the user:\n'
-  for (const f of files) {
-    prefix += `\n## ${f.label}: ${f.path}\n`
-  }
-  return `${prefix}\n## My request for Codex:\n\n${prompt}\n`
 }
 
 function escapeHeartbeatXmlText(value: string): string {
@@ -5646,7 +5641,7 @@ async function rollbackCreatedWorktree(
 
 function normalizeTelegramBridgeConfig(value: unknown): TelegramBridgeConfigState {
   const record = asRecord(value)
-  if (!record) return { botToken: '', chatIds: [], allowedUserIds: [] }
+  if (!record) return { botToken: '', chatIds: [], allowedUserIds: [], sendProgress: false }
   const botToken = typeof record.botToken === 'string' ? record.botToken.trim() : ''
   const rawChatIds = Array.isArray(record.chatIds) ? record.chatIds : []
   const chatIds = Array.from(new Set(rawChatIds
@@ -5669,7 +5664,7 @@ function normalizeTelegramBridgeConfig(value: unknown): TelegramBridgeConfigStat
   const allowedUserIds: Array<number | '*'> = allowAllUsers
     ? ['*' as const, ...normalizedAllowedUserIds]
     : normalizedAllowedUserIds
-  return { botToken, chatIds, allowedUserIds }
+  return { botToken, chatIds, allowedUserIds, sendProgress: record.sendProgress === true }
 }
 
 async function readTelegramBridgeConfig(): Promise<TelegramBridgeConfigState> {
@@ -5679,36 +5674,39 @@ async function readTelegramBridgeConfig(): Promise<TelegramBridgeConfigState> {
     const payload = asRecord(JSON.parse(raw)) ?? {}
     return normalizeTelegramBridgeConfig(payload)
   } catch {
-    return { botToken: '', chatIds: [], allowedUserIds: [] }
+    return { botToken: '', chatIds: [], allowedUserIds: [], sendProgress: false }
   }
 }
 
 async function writeTelegramBridgeConfig(nextState: TelegramBridgeConfigState): Promise<void> {
   const normalized = normalizeTelegramBridgeConfig(nextState)
   const telegramConfigPath = getTelegramBridgeConfigPath()
-  await writeFile(telegramConfigPath, JSON.stringify({
-    botToken: normalized.botToken,
-    chatIds: normalized.chatIds,
-    allowedUserIds: normalized.allowedUserIds,
-  }), 'utf8')
+  await writeFile(telegramConfigPath, JSON.stringify(normalized), 'utf8')
 }
 
 let telegramBridgeConfigMutation: Promise<void> = Promise.resolve()
+
+// Chat discovery and settings saves both replace the same file.
+function mutateTelegramConfig(update: (current: TelegramBridgeConfigState) => TelegramBridgeConfigState | void): Promise<void> {
+  const mutation = telegramBridgeConfigMutation.then(async () => {
+    const next = update(await readTelegramBridgeConfig())
+    if (next) await writeTelegramBridgeConfig(next)
+  })
+  telegramBridgeConfigMutation = mutation.catch(() => {})
+  return mutation
+}
 
 function rememberTelegramChatId(chatId: number): Promise<void> {
   const normalizedChatId = Math.trunc(chatId)
   if (!Number.isFinite(normalizedChatId)) return Promise.resolve()
 
-  telegramBridgeConfigMutation = telegramBridgeConfigMutation.then(async () => {
-    const current = await readTelegramBridgeConfig()
+  return mutateTelegramConfig((current) => {
     if (current.chatIds.includes(normalizedChatId)) return
-    const next = {
+    return {
       ...current,
       chatIds: [normalizedChatId, ...current.chatIds].slice(0, 50),
     }
-    await writeTelegramBridgeConfig(next)
   })
-  return telegramBridgeConfigMutation
 }
 
 async function readJsonBody(req: IncomingMessage): Promise<unknown> {
@@ -5846,6 +5844,29 @@ function curlImpersonatePost(
   })
 }
 
+const TRANSCRIBE_URL = 'https://chatgpt.com/backend-api/transcribe'
+
+async function transcribeTelegramVoice(bytes: Buffer, mime?: string): Promise<string> {
+  const auth = await readCodexAuth()
+  if (!auth) throw new Error('Dictation requires a signed-in account')
+  const format = mime?.split(';')[0]
+  const [type, extension] = format === 'audio/mpeg' ? ['audio/mpeg', 'mp3']
+    : format === 'audio/mp4' || format === 'audio/x-m4a' ? ['audio/mp4', 'm4a'] : ['audio/ogg', 'ogg']
+  const body = new FormData()
+  body.append('file', new Blob([new Uint8Array(bytes)], { type }), 'codex.' + extension)
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${auth.accessToken}`,
+    originator: 'Codex Desktop',
+    'User-Agent': `Codex Desktop/0.1.0 (${process.platform}; ${process.arch})`,
+  }
+  if (auth.accountId) headers['ChatGPT-Account-Id'] = auth.accountId
+  const result = await fetch(TRANSCRIBE_URL, {
+    method: 'POST', headers, body, redirect: 'error', signal: AbortSignal.timeout(45_000),
+  })
+  if (!result.ok) throw new Error('Dictation failed')
+  return readNonEmptyString(asRecord(await result.json())?.text)
+}
+
 async function proxyTranscribe(
   body: Buffer,
   contentType: string,
@@ -5864,15 +5885,15 @@ async function proxyTranscribe(
   const postFn = curlImpersonateAvailable !== false ? curlImpersonatePost : httpPost
   let result: { status: number; body: string }
   try {
-    result = await postFn('https://chatgpt.com/backend-api/transcribe', chatgptHeaders, body)
+    result = await postFn(TRANSCRIBE_URL, chatgptHeaders, body)
   } catch {
-    result = await httpPost('https://chatgpt.com/backend-api/transcribe', chatgptHeaders, body)
+    result = await httpPost(TRANSCRIBE_URL, chatgptHeaders, body)
   }
 
   if (result.status === 403 && result.body.includes('cf_chl')) {
     if (curlImpersonateAvailable !== false && postFn !== curlImpersonatePost) {
       try {
-        const ciResult = await curlImpersonatePost('https://chatgpt.com/backend-api/transcribe', chatgptHeaders, body)
+        const ciResult = await curlImpersonatePost(TRANSCRIBE_URL, chatgptHeaders, body)
         if (ciResult.status !== 403) return ciResult
       } catch {}
     }
@@ -5949,6 +5970,14 @@ const MERGEABLE_ITEM_TYPES = new Set([
 ])
 
 class AppServerProcess {
+  private readonly technicalTitles: TechnicalTitles | null
+  constructor(technicalWorker = false) {
+    this.technicalTitles = technicalWorker ? null : new TechnicalTitles({
+      preferencesPath: () => join(getCodexHomeDir(), 'technical-models.json'),
+      createWorker: () => new AppServerProcess(true),
+      apply: (threadId, title) => this.call('thread/name/set', { threadId, name: title }),
+    })
+  }
   private process: ChildProcessWithoutNullStreams | null = null
   private initialized = false
   private initializePromise: Promise<void> | null = null
@@ -5956,6 +5985,12 @@ class AppServerProcess {
   private stopping = false
   private readonly pending = new Map<number, { resolve: (value: unknown) => void; reject: (reason?: unknown) => void }>()
   private readonly notificationListeners = new Set<(value: { method: string; params: unknown }) => void>()
+  readonly asyncQuestions = new AsyncQuestions(
+    event => this.emitNotification(event),
+    (threadId, expectedTurnId, text) => this.rpc('turn/steer', {
+      threadId, expectedTurnId, input: [{ type: 'text', text }],
+    }),
+  )
   private readonly pendingServerRequests = new Map<number, PendingServerRequest>()
   private readonly streamEventsByThreadId = new Map<string, StreamEventFrame[]>()
   private readonly lastThreadReadSnapshotByThreadId = new Map<string, unknown>()
@@ -6046,6 +6081,7 @@ class AppServerProcess {
 
       this.pending.clear()
       this.pendingServerRequests.clear()
+      this.asyncQuestions.reset()
       this.process = null
       this.initialized = false
       this.initializePromise = null
@@ -6097,6 +6133,10 @@ class AppServerProcess {
   }
 
   private emitNotification(notification: { method: string; params: unknown }): void {
+    if (notification.method === 'thread/name/updated') {
+      this.technicalTitles?.observe('thread/name/set', notification.params, null)
+    }
+    this.asyncQuestions.observe(notification)
     this.recordStreamEvent(notification)
     this.captureItemFromNotification(notification)
     const nThreadId = this.extractThreadIdFromParams(notification.params)
@@ -6431,7 +6471,13 @@ class AppServerProcess {
   async rpc(method: string, params: unknown): Promise<unknown> {
     this.disposeIfConfigChanged()
     await this.ensureInitialized()
-    return this.call(method, params)
+    // Cancel pending automatic names before a manual rename can race their completion.
+    if (method === 'thread/name/set' || method === 'thread/archive' || method === 'thread/delete') {
+      this.technicalTitles?.observe(method, params, null)
+    }
+    const result = await this.call(method, params)
+    this.technicalTitles?.observe(method, params, result)
+    return result
   }
 
   onNotification(listener: (value: { method: string; params: unknown }) => void): () => void {
@@ -6474,10 +6520,11 @@ class AppServerProcess {
   }
 
   listPendingServerRequests(): PendingServerRequest[] {
-    return Array.from(this.pendingServerRequests.values())
+    return [...this.pendingServerRequests.values(), ...this.asyncQuestions.list()]
   }
 
   dispose(): void {
+    this.technicalTitles?.dispose()
     if (!this.process) return
 
     const proc = this.process
@@ -6493,6 +6540,7 @@ class AppServerProcess {
     }
     this.pending.clear()
     this.pendingServerRequests.clear()
+    this.asyncQuestions.reset()
 
     try {
       proc.stdin.end()
@@ -6525,7 +6573,10 @@ export class BackendQueueProcessor {
   private readonly queueDrainDueAtByThreadId = new Map<string, number>()
   private readonly unsubscribe: () => void
 
-  constructor(private readonly appServer: AppServerProcess) {
+  constructor(
+    private readonly appServer: AppServerProcess,
+    private readonly telegram?: Pick<TelegramThreadBridge, 'forwardWebMessage'>,
+  ) {
     this.unsubscribe = appServer.onNotification((notification) => {
       if (!isTurnCompletedNotification(notification)) return
       const threadId = extractThreadIdFromNotificationParams(notification.params)
@@ -6766,6 +6817,9 @@ export class BackendQueueProcessor {
   private async startQueuedTurn(turn: BackendQueuedTurn): Promise<void> {
     await this.appServer.rpc('thread/resume', { threadId: turn.threadId })
     await this.appServer.rpc('turn/start', await this.buildQueuedTurnParams(turn))
+    if (!turn.message.id.startsWith('automation-')) {
+      this.telegram?.forwardWebMessage(turn.threadId, turn.message.text)
+    }
   }
 }
 
@@ -6899,6 +6953,54 @@ type SharedBridgeState = {
 const SHARED_BRIDGE_KEY = '__codexRemoteSharedBridge__'
 const SHARED_BRIDGE_VERSION = 'experimental-api-v2'
 
+// Only browser-initiated sends pass through this HTTP boundary. Telegram and
+// automations use the internal RPC client and must never be echoed back.
+export function mirrorWebTurn(bridge: Pick<TelegramThreadBridge, 'forwardWebMessage'>, params: unknown): void {
+  const request = asRecord(params)
+  if (typeof request?.threadId !== 'string' || !Array.isArray(request.input)) return
+  const texts = request.input.flatMap((block: unknown) => {
+    const row = asRecord(block)
+    if (row?.type !== 'text' || typeof row.text !== 'string') return []
+    let text = row.text
+    if (Array.isArray(request.attachments) && text.startsWith('# Files mentioned by the user:\n')) {
+      const separator = '\n## My request for Codex:\n\n'
+      const index = text.indexOf(separator)
+      if (index < 0) return []
+      text = text.slice(index + separator.length)
+    }
+    return [text.trim()]
+  })
+  const prompt = texts.join('\n').trim()
+  if (prompt) bridge.forwardWebMessage(request.threadId, prompt)
+}
+
+export function createTelegramThreadBridge(
+  appServer: Pick<AppServerProcess, 'rpc' | 'onNotification'> & Partial<Pick<AppServerProcess, 'asyncQuestions'>>,
+): TelegramThreadBridge {
+  return new TelegramThreadBridge({
+    // Reading history does not load a saved thread into a restarted app-server.
+    // Use the browser's one-shot resume path for sends, keeping list/read unchanged.
+    rpc: (method, params) => method === 'turn/start'
+      ? callRpcWithArchiveRecovery(appServer, method, params)
+      : appServer.rpc(method, params),
+    onNotification: listener => appServer.onNotification(listener),
+  }, {
+    asyncQuestions: appServer.asyncQuestions,
+    transcribeVoice: transcribeTelegramVoice,
+    readThreadTitle: async (threadId) => {
+      // Match the sidebar's precedence without merging the entire title index.
+      const indexed = (await readThreadTitlesFromSessionIndex()).titles[threadId]
+      if (indexed) return indexed
+      const local = (await readThreadTitleCache()).titles[threadId]
+      if (local) return local
+      return readThreadDisplayName(await appServer.rpc('thread/read', { threadId, includeTurns: false }))
+    },
+    onChatSeen: (chatId) => {
+      void rememberTelegramChatId(chatId).catch(() => {})
+    },
+  })
+}
+
 function getSharedBridgeState(): SharedBridgeState {
   const globalScope = globalThis as typeof globalThis & {
     [SHARED_BRIDGE_KEY]?: SharedBridgeState
@@ -6916,18 +7018,15 @@ function getSharedBridgeState(): SharedBridgeState {
 
   const appServer = new AppServerProcess()
   const terminalManager = new ThreadTerminalManager()
-  const backendQueueProcessor = new BackendQueueProcessor(appServer)
+  const telegramBridge = createTelegramThreadBridge(appServer)
+  const backendQueueProcessor = new BackendQueueProcessor(appServer, telegramBridge)
   const created: SharedBridgeState = {
     version: SHARED_BRIDGE_VERSION,
     appServer,
     terminalManager,
     methodCatalog: new MethodCatalog(),
     backendQueueProcessor,
-    telegramBridge: new TelegramThreadBridge(appServer, {
-      onChatSeen: (chatId) => {
-        void rememberTelegramChatId(chatId).catch(() => {})
-      },
-    }),
+    telegramBridge,
   }
   globalScope[SHARED_BRIDGE_KEY] = created
   return created
@@ -7028,13 +7127,15 @@ export function createCodexBridgeMiddleware(): CodexBridgeMiddleware {
     }
     return threadSearchIndexPromise
   }
+  function applyTelegramConfig(config: TelegramBridgeConfigState): void {
+    if (!config.botToken) return
+    telegramBridge.configureToken(config.botToken)
+    telegramBridge.configureAllowedUserIds(config.allowedUserIds)
+    telegramBridge.configureProgress(config.sendProgress)
+    telegramBridge.start()
+  }
   void readTelegramBridgeConfig()
-    .then((config) => {
-      if (!config.botToken) return
-      telegramBridge.configureToken(config.botToken)
-      telegramBridge.configureAllowedUserIds(config.allowedUserIds)
-      telegramBridge.start()
-    })
+    .then(applyTelegramConfig)
     .catch(() => {})
 
   const middleware = async (req: IncomingMessage, res: ServerResponse, next: () => void) => {
@@ -7530,6 +7631,7 @@ export function createCodexBridgeMiddleware(): CodexBridgeMiddleware {
         let rpcResult: unknown
         try {
           rpcResult = await callRpcWithArchiveRecovery(appServer, body.method, body.params ?? null)
+          if (body.method === 'turn/start' || body.method === 'turn/steer') mirrorWebTurn(telegramBridge, body.params)
         } catch (error) {
 	          if (body.method === 'account/rateLimits/read' && isUnauthenticatedRateLimitError(error)) {
 	            setJson(res, 200, { result: null })
@@ -7908,7 +8010,13 @@ export function createCodexBridgeMiddleware(): CodexBridgeMiddleware {
 
       if (req.method === 'POST' && url.pathname === '/codex-api/server-requests/respond') {
         const payload = await readJsonBody(req)
-        await appServer.respondToServerRequest(payload)
+        const response = asRecord(payload)
+        if (typeof response?.id === 'number' && response.id < 0) {
+          const answer = await appServer.asyncQuestions.answer(response.id, asRecord(response.result)?.answers)
+          telegramBridge.forwardWebMessage(answer.threadId, answer.text)
+        } else {
+          await appServer.respondToServerRequest(payload)
+        }
         setJson(res, 200, { ok: true })
         return
       }
@@ -8887,6 +8995,21 @@ export function createCodexBridgeMiddleware(): CodexBridgeMiddleware {
         return
       }
 
+      if (url.pathname === '/codex-api/preferences/technical-model' && (req.method === 'GET' || req.method === 'PUT')) {
+        const path = join(getCodexHomeDir(), 'technical-models.json')
+        if (req.method === 'PUT') {
+          const body = asRecord(await readJsonBody(req))
+          if (typeof body?.provider !== 'string' || !body.provider.trim() || body.provider.length > 200
+            || typeof body.model !== 'string' || body.model.length > 200 || /[\r\n]/u.test(body.model)) {
+            setJson(res, 400, { error: 'Invalid technical model preference' })
+            return
+          }
+          await saveTechnicalModel(path, body.provider.trim(), body.model.trim())
+        }
+        setJson(res, 200, { data: await readTechnicalModels(path) })
+        return
+      }
+
       if (req.method === 'GET' && url.pathname === '/codex-api/thread-titles') {
         const cache = await readMergedThreadTitleCache()
         setJson(res, 200, { data: cache })
@@ -8976,6 +9099,7 @@ export function createCodexBridgeMiddleware(): CodexBridgeMiddleware {
         const cache = await readThreadTitleCache()
         const next = title ? updateThreadTitleCache(cache, id, title) : removeFromThreadTitleCache(cache, id)
         await writeThreadTitleCache(next)
+        telegramBridge.updateThreadTitle(id, title)
         setJson(res, 200, { ok: true })
         return
       }
@@ -9088,21 +9212,15 @@ export function createCodexBridgeMiddleware(): CodexBridgeMiddleware {
         const config = normalizeTelegramBridgeConfig({
           botToken,
           allowedUserIds: rawAllowedUserIds,
+          sendProgress: payload?.sendProgress,
         })
         if (config.allowedUserIds.length === 0) {
           setJson(res, 400, { error: 'At least one allowed Telegram user ID is required' })
           return
         }
 
-        telegramBridge.configureToken(config.botToken)
-        telegramBridge.configureAllowedUserIds(config.allowedUserIds)
-        telegramBridge.start()
-        const existingConfig = await readTelegramBridgeConfig()
-        await writeTelegramBridgeConfig({
-          botToken: config.botToken,
-          chatIds: existingConfig.chatIds,
-          allowedUserIds: config.allowedUserIds,
-        })
+        await mutateTelegramConfig(({ chatIds }) => ({ ...config, chatIds }))
+        applyTelegramConfig(config)
         setJson(res, 200, { ok: true })
         return
       }
@@ -9113,6 +9231,7 @@ export function createCodexBridgeMiddleware(): CodexBridgeMiddleware {
           data: {
             botToken: config.botToken,
             allowedUserIds: config.allowedUserIds,
+            sendProgress: config.sendProgress,
           },
         })
         return

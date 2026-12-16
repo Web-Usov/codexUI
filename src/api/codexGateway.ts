@@ -360,6 +360,7 @@ export type TelegramStatus = {
 }
 
 export type TelegramConfig = {
+  sendProgress: boolean
   botToken: string
   allowedUserIds: Array<number | '*'>
 }
@@ -3318,6 +3319,7 @@ export async function searchThreads(
 export async function configureTelegramBot(
   botToken: string,
   allowedUserIds: Array<number | '*'>,
+  sendProgress: boolean,
 ): Promise<void> {
   const response = await fetch('/codex-api/telegram/configure-bot', {
     method: 'POST',
@@ -3325,6 +3327,7 @@ export async function configureTelegramBot(
     body: JSON.stringify({
       botToken,
       allowedUserIds,
+      sendProgress,
     }),
   })
   const payload = await response.json()
@@ -3361,6 +3364,7 @@ export async function getTelegramConfig(): Promise<TelegramConfig> {
     }
   }
   return {
+    sendProgress: data.sendProgress === true,
     botToken: typeof data.botToken === 'string' ? data.botToken : '',
     allowedUserIds,
   }
@@ -3640,4 +3644,18 @@ export async function uploadFile(file: File): Promise<string | null> {
   } finally {
     clearTimeout(timeoutId)
   }
+}
+
+export async function getTechnicalModelPreferences(): Promise<Record<string, string>> {
+  const response = await fetch('/codex-api/preferences/technical-model')
+  const payload = await response.json()
+  if (!response.ok) throw new Error(payload.error || 'Could not load technical model')
+  return payload.data.models
+}
+
+export async function saveTechnicalModelPreference(provider: string, model: string): Promise<void> {
+  const response = await fetch('/codex-api/preferences/technical-model', {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ provider, model }),
+  })
+  if (!response.ok) throw new Error('Could not save technical model')
 }

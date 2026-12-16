@@ -1255,8 +1255,7 @@ describe('provider model selection', () => {
     await state.refreshAll({ includeSelectedThreadMessages: false, awaitAncillaryRefreshes: true })
     await state.sendMessageToNewThread('hi', '/tmp/project')
 
-    expect(gatewayMocks.persistThreadTitle).toHaveBeenCalledWith('codex-thread', 'Hi')
-    expect(gatewayMocks.persistThreadTitle).toHaveBeenCalledTimes(1)
+    expect(gatewayMocks.persistThreadTitle).not.toHaveBeenCalled()
     expect(gatewayMocks.startThread).toHaveBeenCalledWith('/tmp/project', 'gpt-5.5')
     expect(gatewayMocks.startThreadTurn).toHaveBeenCalledWith(
       'codex-thread',
@@ -1442,6 +1441,7 @@ describe('live thread alerts', () => {
       request(2, 'execCommandApproval'),
       request(2, 'execCommandApproval'),
       request(3, 'item/tool/requestUserInput'),
+      { id: -10, method: 'codexui/asyncQuestions', params: { threadId, questions: [{ title: 'Choose' }] } },
       request(4, 'unknown'),
       { id: 5, method: 'execCommandApproval', params: {} },
     ]) {
@@ -1454,6 +1454,7 @@ describe('live thread alerts', () => {
     expect(notify.mock.calls).toEqual([
       [{ threadId, kind: 'approval', id: '2' }],
       [{ threadId, kind: 'response', id: '3' }],
+      [{ threadId, kind: 'response', id: '-10' }],
       [{ threadId, kind: 'completed', id: 'turn' }],
     ])
   })

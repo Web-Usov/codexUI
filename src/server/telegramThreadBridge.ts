@@ -1,10 +1,20 @@
 import { basename } from 'node:path'
+import { escapeHtml, renderTelegramMarkdown } from './telegramMarkdown.js'
+import { cachedTelegramImage, splitTelegramReplyImages, telegramImageType, type TelegramImageCache, type TelegramReplyPart, type TelegramOutgoingImage } from './telegramOutgoingImages.js'
+import type { AsyncQuestions, AsyncRequest } from './asyncQuestions.js'
+import { richHistory, richReply, sendRichMessage, type HistoryRow } from './telegramRichMessage.js'
+import { TelegramQuestions } from './telegramQuestions.js'
+
+import {
+  downloadTelegramFile, selectTelegramFile, telegramAttachment, TelegramFileTooLarge, type TelegramMedia,
+} from './telegramMedia.js'
 
 type TelegramUpdate = {
   update_id?: number
-  message?: {
+  message?: TelegramMedia & {
     message_id?: number
     text?: string
+    reply_to_message?: { message_id?: number; text?: string; from?: { is_bot?: boolean } }
     from?: {
       id?: number
     }
@@ -19,6 +29,7 @@ type TelegramUpdate = {
       id?: number
     }
     message?: {
+      message_id?: number
       chat?: {
         id?: number
       }
@@ -32,6 +43,9 @@ type AppServerLike = {
 }
 
 type TelegramThreadBridgeOptions = {
+  asyncQuestions?: Pick<AsyncQuestions, 'answer' | 'list'>
+  transcribeVoice?: (data: Buffer, mime?: string) => Promise<string>
+  readThreadTitle?: (threadId: string) => Promise<string>
   onChatSeen?: (chatId: number) => void
 }
 
@@ -45,12 +59,20 @@ export type TelegramBridgeStatus = {
   lastError: string
 }
 
+type TelegramMessageOptions = {
+  replyMarkup?: unknown
+  canSend?: () => boolean
+  header?: { title: string; progress: boolean; user?: boolean }
+  media?: { parts: TelegramReplyPart[]; cache: TelegramImageCache }
+}
+
 type TelegramBotCommand = {
   command: string
   description: string
 }
 
 const TELEGRAM_MESSAGE_MAX_LENGTH = 3500
+const MESSAGE_MARKERS = { user: '🔵', progress: '🟡', final: '🟢' }
 const TELEGRAM_BOT_COMMANDS: TelegramBotCommand[] = [
   { command: 'start', description: 'Show quick start and thread picker' },
   { command: 'threads', description: 'List recent threads to connect' },
@@ -113,60 +135,6 @@ function normalizeTelegramAllowlist(values: unknown): NormalizedTelegramAllowlis
   return { allowAllUsers, allowedUserIds }
 }
 
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-}
-
-function renderMarkdownInlineToTelegramHtml(value: string): string {
-  let rendered = escapeHtml(value)
-  rendered = rendered.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2">$1</a>')
-  rendered = rendered.replace(/`([^`\n]+)`/g, '<code>$1</code>')
-  rendered = rendered.replace(/\*\*([^*\n][^*\n]*?)\*\*/g, '<b>$1</b>')
-  rendered = rendered.replace(/__([^_\n][^_\n]*?)__/g, '<b>$1</b>')
-  rendered = rendered.replace(/\*([^*\n][^*\n]*?)\*/g, '<i>$1</i>')
-  rendered = rendered.replace(/_([^_\n][^_\n]*?)_/g, '<i>$1</i>')
-  rendered = rendered.replace(/^(#{1,6})\s+(.+)$/gm, (_match, _hashes, content: string) => `<b>${content}</b>`)
-  return rendered
-}
-
-function renderMarkdownToTelegramHtml(markdown: string): string {
-  const normalized = markdown.replace(/\r\n/g, '\n')
-  const fencedCodeRegex = /```([a-zA-Z0-9_-]+)?\n([\s\S]*?)```/g
-  let cursor = 0
-  const parts: string[] = []
-  let match = fencedCodeRegex.exec(normalized)
-
-  while (match) {
-    const [fullMatch, lang, code] = match
-    const matchIndex = match.index
-    const before = normalized.slice(cursor, matchIndex)
-    if (before) {
-      parts.push(renderMarkdownInlineToTelegramHtml(before))
-    }
-
-    const escapedCode = escapeHtml((code ?? '').replace(/\n+$/g, ''))
-    const escapedLang = typeof lang === 'string' ? escapeHtml(lang) : ''
-    if (escapedLang) {
-      parts.push(`<pre><code class="language-${escapedLang}">${escapedCode}</code></pre>`)
-    } else {
-      parts.push(`<pre>${escapedCode}</pre>`)
-    }
-
-    cursor = matchIndex + fullMatch.length
-    match = fencedCodeRegex.exec(normalized)
-  }
-
-  const tail = normalized.slice(cursor)
-  if (tail) {
-    parts.push(renderMarkdownInlineToTelegramHtml(tail))
-  }
-
-  return parts.join('')
-}
-
 function splitTelegramText(text: string, maxLength = TELEGRAM_MESSAGE_MAX_LENGTH): string[] {
   const normalized = text.replace(/\r\n/g, '\n').trim()
   if (!normalized) return []
@@ -196,6 +164,43 @@ function splitTelegramText(text: string, maxLength = TELEGRAM_MESSAGE_MAX_LENGTH
   return chunks
 }
 
+function isProgressPhase(phase: unknown): boolean {
+  return phase === 'commentary' || phase === 'partial_answer'
+}
+
+function visibleAgentText(item: Record<string, unknown> | null): string {
+  if (item?.type !== 'agentMessage' || typeof item.text !== 'string') return ''
+  const display = asRecord(asRecord(item.moderation)?.display)
+  if (display && display.mode !== 'show') return ''
+  return item.text.trim()
+}
+
+function finalReply(turn: Record<string, unknown> | null): string {
+  const items = Array.isArray(turn?.items) ? turn.items : []
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = asRecord(items[index])
+    if (item?.type !== 'agentMessage' || item.delivery === 'async' || isProgressPhase(item.phase)) continue
+    // Older providers omit phase. Only consider these messages at turn completion.
+    return visibleAgentText(item)
+  }
+  return ''
+}
+
+function telegramTitle(value: string): string {
+  const title = value.trim().replace(/\s+/g, ' ')
+  const chars = Array.from(title.slice(0, 256))
+  return chars.length > 120 ? chars.slice(0, 119).join('') + '…' : title || 'Без названия'
+}
+
+type ThreadDelivery = {
+  title?: string
+  chats: Set<number>
+  progressTurnId: string
+  progressIds: Set<string>
+  completedTurnId: string
+  pending: Promise<void>
+}
+
 export class TelegramThreadBridge {
   private token: string
   private readonly appServer: AppServerLike
@@ -203,12 +208,16 @@ export class TelegramThreadBridge {
   private allowAllUsers = false
   private allowedUserIds = new Set<number>()
   private readonly threadIdByChatId = new Map<number, string>()
-  private readonly chatIdsByThreadId = new Map<string, Set<number>>()
-  private readonly lastForwardedTurnByThreadId = new Map<string, string>()
+  private readonly deliveryByThreadId = new Map<string, ThreadDelivery>()
+  private sendProgress = false
   private active = false
   private pollingTask: Promise<void> | null = null
   private nextUpdateOffset = 0
   private lastError = ''
+  private readonly questions?: TelegramQuestions
+  private readonly pendingQuestions?: () => AsyncRequest[]
+  private readonly transcribeVoice?: TelegramThreadBridgeOptions['transcribeVoice']
+  private readonly readThreadTitle?: TelegramThreadBridgeOptions['readThreadTitle']
   private readonly onChatSeen?: (chatId: number) => void
 
   constructor(appServer: AppServerLike, options: TelegramThreadBridgeOptions = {}) {
@@ -222,6 +231,16 @@ export class TelegramThreadBridge {
         .filter(Boolean),
     )
     this.onChatSeen = options.onChatSeen
+    this.readThreadTitle = options.readThreadTitle
+    this.transcribeVoice = options.transcribeVoice
+    const pending = options.asyncQuestions
+    if (pending) {
+      this.pendingQuestions = () => pending.list()
+      this.questions = new TelegramQuestions(
+        (method, payload) => this.callTelegramApi(method, payload),
+        (id, answers) => pending.answer(id, answers),
+      )
+    }
   }
 
   start(): void {
@@ -231,11 +250,12 @@ export class TelegramThreadBridge {
     void this.notifyOnlineForKnownChats().catch(() => {})
     this.pollingTask = this.pollLoop()
     this.appServer.onNotification((notification) => {
-      void this.handleNotification(notification).catch(() => {})
+      this.handleNotification(notification)
     })
   }
 
   stop(): void {
+    this.questions?.close()
     this.active = false
   }
 
@@ -262,6 +282,7 @@ export class TelegramThreadBridge {
     if (!this.token) {
       throw new Error('Telegram bot token is not configured')
     }
+    const token = this.token
     const response = await fetch(this.apiUrl('getUpdates'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -272,6 +293,7 @@ export class TelegramThreadBridge {
       }),
     })
     const payload = asRecord(await response.json())
+    if (token !== this.token || !this.active) return []
     const result = Array.isArray(payload?.result) ? payload.result : []
     return result as TelegramUpdate[]
   }
@@ -285,6 +307,12 @@ export class TelegramThreadBridge {
     if (!normalizedToken) {
       throw new Error('Telegram bot token is required')
     }
+    if (this.token && this.token !== normalizedToken) {
+      this.questions?.close()
+      this.deliveryByThreadId.clear()
+      this.threadIdByChatId.clear()
+      this.nextUpdateOffset = 0
+    }
     this.token = normalizedToken
     void this.syncBotCommands().catch(() => {})
   }
@@ -294,11 +322,36 @@ export class TelegramThreadBridge {
       configured: this.token.length > 0,
       active: this.active,
       mappedChats: this.threadIdByChatId.size,
-      mappedThreads: this.chatIdsByThreadId.size,
+      mappedThreads: this.deliveryByThreadId.size,
       allowedUsers: this.allowedUserIds.size,
       allowAllUsers: this.allowAllUsers,
       lastError: this.lastError,
     }
+  }
+
+  updateThreadTitle(threadId: string, title: string): void {
+    const delivery = this.deliveryByThreadId.get(threadId)
+    if (delivery) delivery.title = title ? telegramTitle(title) : undefined
+  }
+
+  private async resolveThreadTitle(threadId: string): Promise<string> {
+    // Metadata is optional. A stalled lookup must not block the delivery queue.
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      const title = await Promise.race([
+        this.readThreadTitle?.(threadId),
+        new Promise<string>(resolve => { timer = setTimeout(() => resolve(''), 2000) }),
+      ])
+      return telegramTitle(title ?? '')
+    } catch {
+      return 'Без названия'
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  configureProgress(enabled: boolean): void {
+    this.sendProgress = enabled
   }
 
   configureAllowedUserIds(allowedUserIds: unknown): void {
@@ -335,21 +388,87 @@ export class TelegramThreadBridge {
   private async sendTelegramMessage(
     chatId: number,
     text: string,
-    options: { replyMarkup?: unknown } = {},
+    options: TelegramMessageOptions = {},
   ): Promise<void> {
+    if (options.media) {
+      const { media, ...plainOptions } = options
+      for (const part of media.parts) {
+        if (options.canSend && !options.canSend()) return
+        if (part.type === 'text') await this.sendTelegramMessage(chatId, part.text, plainOptions)
+        else {
+          const image = await cachedTelegramImage(media.cache, part.source)
+          if (options.canSend && !options.canSend()) return
+          let sent = false
+          if (image) {
+            try { sent = await this.sendImageRequest(chatId, image, part.alt, plainOptions) }
+            catch { this.lastError = 'Telegram image delivery failed' }
+          }
+          if (options.canSend && !options.canSend()) return
+          if (!sent) await this.sendTelegramMessage(chatId, `[Image unavailable] ${part.alt || 'Image'}\n${part.source}`, plainOptions)
+        }
+      }
+      return
+    }
     const chunks = splitTelegramText(text)
     if (chunks.length === 0) return
+    const { header } = options
+    const marker = MESSAGE_MARKERS[header?.user ? 'user' : header?.progress ? 'progress' : 'final']
 
     for (let index = 0; index < chunks.length; index += 1) {
+      if (options.canSend && !options.canSend()) return
       const chunk = chunks[index]
       const replyMarkup = index === 0 ? options.replyMarkup : undefined
-      const htmlChunk = renderMarkdownToTelegramHtml(chunk)
-      try {
-        await this.sendMessageRequest(chatId, htmlChunk, { replyMarkup, parseMode: 'HTML' })
-      } catch {
-        await this.sendMessageRequest(chatId, chunk, { replyMarkup })
-      }
+      await this.sendFormattedMessage(chatId, plain => {
+        const title = header && (plain ? header.title : `<b>${escapeHtml(header.title)}</b>`)
+        const prefix = header ? `${marker} ${title}\n` : ''
+        if (header?.user) return prefix + (plain ? chunk : escapeHtml(chunk))
+        return prefix + renderTelegramMarkdown(chunk, { progress: header?.progress, plain })
+      }, replyMarkup, options.canSend)
     }
+  }
+
+  private async sendFormattedMessage(
+    chatId: number, render: (plain: boolean) => string, replyMarkup?: unknown, canSend?: () => boolean,
+  ): Promise<void> {
+    const html = render(false)
+    try {
+      await this.sendMessageRequest(chatId, html, { replyMarkup, parseMode: 'HTML' })
+    } catch (error) {
+      if (error instanceof Error && error.name === 'TimeoutError') throw error
+      if (canSend && !canSend()) return
+      await this.sendMessageRequest(chatId, render(true), { replyMarkup })
+    }
+  }
+
+  private async sendImageRequest(chatId: number, image: TelegramOutgoingImage, alt: string, options: TelegramMessageOptions): Promise<boolean> {
+    const header = options.header
+    const marker = MESSAGE_MARKERS[header?.progress ? 'progress' : 'final']
+    const caption = header
+      ? `${marker} <b>${escapeHtml(header.title.slice(0, 500).replace(/[\uD800-\uDBFF]$/u, ''))}</b>\n${escapeHtml(alt.slice(0, 500).replace(/[\uD800-\uDBFF]$/u, ''))}`
+      : escapeHtml(alt.slice(0, 1000).replace(/[\uD800-\uDBFF]$/u, ''))
+    const upload = async (method: 'sendPhoto' | 'sendDocument'): Promise<boolean> => {
+      if (options.canSend && !options.canSend()) return false
+      const field = method === 'sendPhoto' ? 'photo' : 'document'
+      let body: string | FormData
+      let headers: Record<string, string> | undefined
+      if (image.kind === 'url') {
+        body = JSON.stringify({ chat_id: chatId, [field]: image.url, caption, parse_mode: 'HTML' })
+        headers = { 'Content-Type': 'application/json' }
+      } else {
+        body = new FormData()
+        body.set('chat_id', String(chatId)); body.set('caption', caption); body.set('parse_mode', 'HTML')
+        body.set(field, image.blob, image.name)
+      }
+      const response = await fetch(this.apiUrl(method), { method: 'POST', headers, body, redirect: 'error', signal: AbortSignal.timeout(15_000) })
+      const parsed = asRecord(await response.json())
+      if (response.ok && parsed?.ok === true) return true
+      // Only a definite API rejection permits a document fallback. Network errors
+      // and timeouts are ambiguous; never upload the same image again after them.
+      if (method === 'sendPhoto' && image.kind === 'file' && parsed?.ok === false
+        && (response.status === 400 || parsed.error_code === 400)) return upload('sendDocument')
+      throw new Error('Telegram image delivery failed')
+    }
+    return upload(telegramImageType(image) === 'document' ? 'sendDocument' : 'sendPhoto')
   }
 
   private async sendMessageRequest(
@@ -377,6 +496,7 @@ export class TelegramThreadBridge {
   private async callTelegramApi(method: string, payload: Record<string, unknown>): Promise<Record<string, unknown>> {
     const response = await fetch(this.apiUrl(method), {
       method: 'POST',
+      signal: AbortSignal.timeout(15_000), redirect: 'error',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     })
@@ -410,13 +530,20 @@ export class TelegramThreadBridge {
     const message = update.message
     const chatId = message?.chat?.id
     const senderId = message?.from?.id
-    const text = message?.text?.trim()
-    if (typeof chatId !== 'number' || !text) return
+    const text = message?.text?.trim() ?? ''
+    if (!message || typeof chatId !== 'number' || (!text && !selectTelegramFile(message))) return
     if (!this.isAllowedSender(senderId)) {
       await this.sendTelegramMessage(chatId, this.unauthorizedMessage(senderId))
       return
     }
     this.markChatSeen(chatId)
+
+    const reply = message.reply_to_message
+    if (text && reply?.message_id && reply.from?.is_bot && reply.text?.startsWith('❓ ') && this.questions) {
+      const result = await this.questions.reply(chatId, reply.message_id, text)
+      await this.sendTelegramMessage(chatId, result)
+      return
+    }
 
     if (text === '/start') {
       await this.sendTelegramMessage(chatId, this.helpMessage())
@@ -457,8 +584,7 @@ export class TelegramThreadBridge {
         await this.sendTelegramMessage(chatId, 'No thread is connected for this chat yet. Use /threads or /newthread first.')
         return
       }
-      const history = await this.readThreadHistorySummary(threadId)
-      await this.sendTelegramMessage(chatId, history)
+      await this.sendThreadHistory(chatId, threadId)
       return
     }
 
@@ -505,12 +631,41 @@ export class TelegramThreadBridge {
       return
     }
 
-    const threadId = await this.ensureThreadForChat(chatId)
+    const file = selectTelegramFile(message)
+    const token = this.token
+    const mapped = this.threadIdByChatId.get(chatId)
+    let params: Record<string, unknown> = { input: [{ type: 'text', text }] }
+    if (file) {
+      try {
+        const bytes = await downloadTelegramFile(file, token, async id =>
+          (await this.callTelegramApi('getFile', { file_id: id })).result)
+        if (!this.active || this.token !== token || !this.isAllowedSender(senderId)) return
+        if (message.voice) {
+          const transcript = (await this.transcribeVoice?.(bytes, file.mime_type))?.trim()
+          if (!transcript) throw new Error('Empty transcription')
+          const prompt = [message.caption?.trim(), transcript].filter(Boolean).join('\n\n')
+          params = { input: [{ type: 'text', text: prompt }] }
+        } else {
+          params = await telegramAttachment(message, file, bytes)
+        }
+      } catch (error) {
+        if (token !== this.token) return
+        await this.sendTelegramMessage(chatId, error instanceof TelegramFileTooLarge
+          ? 'Файл превышает лимит Telegram в 20 МБ.'
+          : message.voice
+            ? 'Не удалось распознать голосовое сообщение. Проверьте диктовку в Codex UI или отправьте текст.'
+            : 'Не удалось получить файл. Попробуйте отправить его ещё раз.')
+        return
+      }
+    }
+    if (!this.active || this.token !== token || !this.isAllowedSender(senderId)) return
+    if (mapped !== this.threadIdByChatId.get(chatId)) {
+      await this.sendTelegramMessage(chatId, 'Выбран другой чат. Отправьте сообщение заново.')
+      return
+    }
     try {
-      await this.appServer.rpc('turn/start', {
-        threadId,
-        input: [{ type: 'text', text }],
-      })
+      const threadId = await this.ensureThreadForChat(chatId)
+      await this.appServer.rpc('turn/start', { threadId, ...params })
     } catch (error) {
       const message = getErrorMessage(error, 'Failed to forward message to thread')
       await this.sendTelegramMessage(chatId, `Forward failed: ${message}`)
@@ -536,6 +691,12 @@ export class TelegramThreadBridge {
     }
     if (!callbackId) return
 
+    if (data.startsWith('q:') && typeof chatId === 'number' && this.questions) {
+      const result = await this.questions.choose(chatId, callbackQuery.message?.message_id, data)
+      await this.answerCallbackQuery(callbackId, result)
+      return
+    }
+
     if (!data.startsWith('thread:') || typeof chatId !== 'number') {
       await this.answerCallbackQuery(callbackId, 'Invalid selection')
       return
@@ -550,10 +711,7 @@ export class TelegramThreadBridge {
     this.bindChatToThread(chatId, threadId)
     await this.answerCallbackQuery(callbackId, 'Thread connected')
     await this.sendTelegramMessage(chatId, `Connected to thread: ${threadId}`)
-    const history = await this.readThreadHistorySummary(threadId)
-    if (history) {
-      await this.sendTelegramMessage(chatId, history)
-    }
+    await this.sendThreadHistory(chatId, threadId)
   }
 
   private isAllowedSender(senderId: unknown): senderId is number {
@@ -654,16 +812,41 @@ export class TelegramThreadBridge {
   private bindChatToThread(chatId: number, threadId: string): void {
     const previousThreadId = this.threadIdByChatId.get(chatId)
     if (previousThreadId && previousThreadId !== threadId) {
-      const previousSet = this.chatIdsByThreadId.get(previousThreadId)
-      previousSet?.delete(chatId)
-      if (previousSet && previousSet.size === 0) {
-        this.chatIdsByThreadId.delete(previousThreadId)
-      }
+      this.questions?.close(undefined, chatId)
+      const previous = this.deliveryByThreadId.get(previousThreadId)
+      previous?.chats.delete(chatId)
+      if (!previous?.chats.size) this.deliveryByThreadId.delete(previousThreadId)
     }
     this.threadIdByChatId.set(chatId, threadId)
-    const chatIds = this.chatIdsByThreadId.get(threadId) ?? new Set<number>()
-    chatIds.add(chatId)
-    this.chatIdsByThreadId.set(threadId, chatIds)
+    const delivery = this.deliveryByThreadId.get(threadId) ?? {
+      chats: new Set<number>(),
+      progressTurnId: '',
+      progressIds: new Set<string>(),
+      completedTurnId: '',
+      pending: Promise.resolve(),
+    }
+    delivery.chats.add(chatId)
+    this.deliveryByThreadId.set(threadId, delivery)
+    for (const request of this.pendingQuestions?.() ?? []) {
+      if (request.params.threadId === threadId) this.enqueueQuestion(request, delivery, [chatId])
+    }
+  }
+
+  private enqueueQuestion(request: AsyncRequest, delivery: ThreadDelivery, chats = [...delivery.chats]): void {
+    const token = this.token
+    const current = () => this.active && token === this.token && this.pendingQuestions?.().includes(request)
+    delivery.pending = delivery.pending.then(async () => {
+      if (!current()) return
+      const title = delivery.title ?? await this.resolveThreadTitle(request.params.threadId)
+      for (const chatId of chats) {
+        if (!current() || !delivery.chats.has(chatId)) continue
+        try {
+          await this.questions?.open(request, chatId, title)
+        } catch {
+          this.lastError = 'Telegram question delivery failed'
+        }
+      }
+    })
   }
 
   private extractThreadId(notification: { method: string; params: unknown }): string {
@@ -686,80 +869,177 @@ export class TelegramThreadBridge {
     return turnId
   }
 
-  private async handleNotification(notification: { method: string; params: unknown }): Promise<void> {
-    if (notification.method !== 'turn/completed') return
+  private handleNotification(notification: { method: string; params: unknown }): void {
+    if (notification.method === 'server/request' || notification.method === 'server/request/resolved') {
+      const params = asRecord(notification.params)
+      if (params?.method !== 'codexui/asyncQuestions' || typeof params.id !== 'number') return
+      if (notification.method === 'server/request/resolved') {
+        this.questions?.close(params.id)
+      } else {
+        const request = this.pendingQuestions?.().find(row => row.id === params.id)
+        const delivery = request && this.deliveryByThreadId.get(request.params.threadId)
+        if (request && delivery) this.enqueueQuestion(request, delivery)
+      }
+      return
+    }
+    if (notification.method === 'thread/name/updated') {
+      const title = asRecord(notification.params)?.threadName
+      this.updateThreadTitle(this.extractThreadId(notification), typeof title === 'string' ? title : '')
+      return
+    }
+    const progress = notification.method === 'item/completed'
+    if (!this.active || (progress && !this.sendProgress)) return
+    if (!progress && notification.method !== 'turn/completed') return
     const threadId = this.extractThreadId(notification)
-    if (!threadId) return
-    const chatIds = this.chatIdsByThreadId.get(threadId)
-    if (!chatIds || chatIds.size === 0) return
+    const delivery = this.deliveryByThreadId.get(threadId)
+    if (!delivery) return
 
     const turnId = this.extractTurnId(notification)
-    const lastForwardedTurnId = this.lastForwardedTurnByThreadId.get(threadId)
-    if (turnId && lastForwardedTurnId === turnId) return
+    if (turnId && delivery.completedTurnId === turnId) return
+    const params = asRecord(notification.params)
+    let text: string
+    if (progress) {
+      const item = asRecord(params?.item)
+      if (!turnId || item?.delivery === 'async' || !isProgressPhase(item?.phase) || typeof item?.id !== 'string' || !item.id) return
+      text = visibleAgentText(item)
+      if (!text) return
+      if (delivery.progressTurnId !== turnId) {
+        delivery.progressTurnId = turnId
+        delivery.progressIds.clear()
+      }
+      if (delivery.progressIds.has(item.id)) return
+      delivery.progressIds.add(item.id)
+    } else {
+      delivery.completedTurnId = turnId
+      delivery.progressIds.clear()
+      text = finalReply(asRecord(params?.turn))
+    }
 
-    const assistantReply = await this.readLatestAssistantMessage(threadId)
-    if (!assistantReply) return
-    for (const chatId of chatIds) {
-      await this.sendTelegramMessage(chatId, assistantReply)
-    }
-    if (turnId) {
-      this.lastForwardedTurnByThreadId.set(threadId, turnId)
-    }
+    this.enqueueDelivery(threadId, delivery, progress ? 'progress' : 'final', text, turnId)
   }
 
-  private async readLatestAssistantMessage(threadId: string): Promise<string> {
+  forwardWebMessage(threadId: string, text: string): void {
+    const delivery = this.deliveryByThreadId.get(threadId)
+    if (!this.active || !delivery || !text.trim()) return
+    this.enqueueDelivery(threadId, delivery, 'user', text.trim())
+  }
+
+  private enqueueDelivery(
+    threadId: string, delivery: ThreadDelivery, kind: 'progress' | 'final' | 'user', text: string, turnId = '',
+  ): void {
+    const progress = kind === 'progress'
+    const user = kind === 'user'
+    // Snapshot recipients at event time. Serialize complete messages (including
+    // chunks) so a slow progress send cannot arrive after the final answer.
+    const chatIds = [...delivery.chats]
+    const token = this.token
+    const enabled = () => this.active && this.token === token && (!progress || this.sendProgress)
+    delivery.pending = delivery.pending.then(async () => {
+      if (!enabled()) return
+      const reply = text || await this.readAssistantReply(threadId, turnId)
+      if (!reply) {
+        if (!progress) delivery.title = undefined
+        return
+      }
+      // Share a single lookup across recipients and chunks, then refresh next turn.
+      if ((user || this.sendProgress) && !delivery.title) {
+        const title = await this.resolveThreadTitle(threadId)
+        delivery.title ??= title
+      }
+      const header = (user || this.sendProgress) && delivery.title ? { title: delivery.title, progress, user } : undefined
+      if (kind === 'final') delivery.title = undefined
+      const parts = user ? [] : splitTelegramReplyImages(reply)
+      const cache: TelegramImageCache = new Map()
+      const media = parts.some(part => part.type === 'image') ? { parts, cache } : undefined
+      const hasRecipient = () => enabled() && chatIds.some(id => delivery.chats.has(id))
+      if (!hasRecipient()) return
+      const post = kind === 'final' ? await richReply(
+        parts, header ? `${MESSAGE_MARKERS.final} <b>${escapeHtml(header.title)}</b>` : '', cache, hasRecipient,
+      ) : null
+      for (const chatId of chatIds) {
+        const canSend = () => enabled() && delivery.chats.has(chatId)
+        if (!canSend()) continue
+        try {
+          if (post && await sendRichMessage(this.apiUrl('sendRichMessage'), chatId, post)) continue
+          await this.sendTelegramMessage(chatId, reply, { canSend, header, media })
+        } catch {
+          // A failed chat must not block other recipients or the final answer.
+          this.lastError = 'Telegram message delivery failed'
+        }
+      }
+    }).catch(() => {
+      this.lastError = 'Failed to read the completed reply'
+    })
+  }
+
+  private async readAssistantReply(threadId: string, turnId: string): Promise<string> {
     const response = asRecord(await this.appServer.rpc('thread/read', { threadId, includeTurns: true }))
     const thread = asRecord(response?.thread)
     const turns = Array.isArray(thread?.turns) ? thread.turns : []
-
-    for (let turnIndex = turns.length - 1; turnIndex >= 0; turnIndex -= 1) {
-      const turn = asRecord(turns[turnIndex])
-      const items = Array.isArray(turn?.items) ? turn.items : []
-      for (let itemIndex = items.length - 1; itemIndex >= 0; itemIndex -= 1) {
-        const item = asRecord(items[itemIndex])
-        if (item?.type === 'agentMessage') {
-          const text = typeof item.text === 'string' ? item.text.trim() : ''
-          if (text) return text
-        }
-      }
+    for (let index = turns.length - 1; index >= 0; index -= 1) {
+      const turn = asRecord(turns[index])
+      if (!turnId || turn?.id === turnId) return finalReply(turn)
     }
     return ''
   }
 
-  private async readThreadHistorySummary(threadId: string): Promise<string> {
+  private async sendThreadHistory(chatId: number, threadId: string): Promise<void> {
+    const token = this.token
+    const canSend = () => this.active && token === this.token && this.threadIdByChatId.get(chatId) === threadId
     const response = asRecord(await this.appServer.rpc('thread/read', { threadId, includeTurns: true }))
     const thread = asRecord(response?.thread)
     const turns = Array.isArray(thread?.turns) ? thread.turns : []
-    const historyRows: string[] = []
+    if (!canSend()) return
+    const historyRows: { marker: string; text: string }[] = []
 
     for (const turn of turns) {
       const turnRecord = asRecord(turn)
       const items = Array.isArray(turnRecord?.items) ? turnRecord.items : []
       for (const item of items) {
         const itemRecord = asRecord(item)
-        const type = typeof itemRecord?.type === 'string' ? itemRecord.type : ''
-        if (type === 'userMessage') {
-          const content = Array.isArray(itemRecord?.content) ? itemRecord.content : []
+        if (itemRecord?.type === 'userMessage') {
+          const content = Array.isArray(itemRecord.content) ? itemRecord.content : []
           for (const block of content) {
             const blockRecord = asRecord(block)
             if (blockRecord?.type === 'text' && typeof blockRecord.text === 'string' && blockRecord.text.trim()) {
-              historyRows.push(`User: ${blockRecord.text.trim()}`)
+              historyRows.push({ marker: MESSAGE_MARKERS.user, text: blockRecord.text.trim() })
             }
           }
         }
-        if (type === 'agentMessage' && typeof itemRecord?.text === 'string' && itemRecord.text.trim()) {
-          historyRows.push(`Assistant: ${itemRecord.text.trim()}`)
+        if (itemRecord?.type === 'agentMessage') {
+          const text = visibleAgentText(itemRecord)
+          if (!text) continue
+          const question = itemRecord.delivery === 'async'
+            && Array.isArray(itemRecord.questions) && itemRecord.questions.length > 0
+          const marker = question ? '❓' : MESSAGE_MARKERS[isProgressPhase(itemRecord.phase) ? 'progress' : 'final']
+          historyRows.push({ marker, text })
         }
       }
     }
 
     if (historyRows.length === 0) {
-      return 'Thread has no message history yet.'
+      return this.sendTelegramMessage(chatId, 'Thread has no message history yet.')
     }
 
-    const tail = historyRows.slice(-12).join('\n\n')
-    const maxLen = 3800
-    const summary = tail.length > maxLen ? tail.slice(tail.length - maxLen) : tail
-    return `Recent history:\n\n${summary}`
+    // Fit one Telegram message without splitting a marker from its text.
+    const heading = 'Recent history:\n\n'
+    let remaining = TELEGRAM_MESSAGE_MAX_LENGTH - heading.length
+    const rows: HistoryRow[] = []
+    for (const { marker, text } of historyRows.slice(-12).reverse()) {
+      const available = remaining - marker.length - 1
+      if (available < 2) break
+      const clipped = text.length > available
+      const body = clipped ? text.slice(1 - available).replace(/^[\uDC00-\uDFFF]/u, '') : text
+      const prefix = marker + (clipped ? ' …' : ' ')
+      rows.unshift({ prefix, body, user: marker === MESSAGE_MARKERS.user })
+      remaining -= prefix.length + body.length + 2
+    }
+    if (await sendRichMessage(this.apiUrl('sendRichMessage'), chatId, richHistory(heading, rows))) return
+    if (!canSend()) return
+    // Render before adding markers so a leading heading still starts a line.
+    await this.sendFormattedMessage(chatId, plain => heading + rows.map(({ prefix, body, user }) => {
+      if (user) return prefix + (plain ? body : escapeHtml(body))
+      return prefix + renderTelegramMarkdown(body, { plain })
+    }).join('\n\n'), undefined, canSend)
   }
 }

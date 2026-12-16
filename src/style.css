@@ -94,15 +94,28 @@
   @apply text-zinc-300;
 }
 
+:root.dark .sidebar-settings-telegram-progress input,
 :root.dark .sidebar-settings-sound input {
   @apply accent-zinc-300;
   color-scheme: dark;
 }
 
+:root.dark .sidebar-settings-telegram-panel,
 :root.dark .sidebar-settings-account-section {
   @apply border-zinc-700 bg-zinc-800/70;
 }
 
+:root.dark .sidebar-settings-field-help {
+  @apply text-zinc-400;
+}
+
+:root.dark .sidebar-settings-input,
+:root.dark .sidebar-settings-textarea {
+  @apply border-zinc-600 bg-zinc-900 text-zinc-200 focus:border-zinc-400 focus:ring-zinc-700;
+}
+
+:root.dark .sidebar-settings-telegram-progress,
+:root.dark .sidebar-settings-field-label,
 :root.dark .sidebar-settings-account-title {
   @apply text-zinc-200;
 }
@@ -115,6 +128,7 @@
   @apply bg-rose-950/40 text-rose-200;
 }
 
+:root.dark .sidebar-settings-telegram-save,
 :root.dark .sidebar-settings-account-refresh,
 :root.dark .sidebar-settings-account-switch,
 :root.dark .sidebar-settings-account-login-button {
@@ -1985,4 +1999,47 @@
   --success: #6ee7b7;
   --error: #fda4af;
   color: #f4f4f5;
+}
+
+:root.dark .async-question-form {
+  --surface: #202024;
+  --ink: #fafafa;
+  --muted: #b4b4bf;
+  --line: #45454f;
+  --accent: #96c5ff;
+  --tint: #1b3351;
+}
+
+
+/* Settings pickers share a surface in both themes. */
+:root.dark .sidebar-settings-provider-dropdown .composer-dropdown-trigger {
+  @apply border-zinc-600 bg-zinc-900 text-zinc-200;
+}
+:root.dark .sidebar-settings-provider-dropdown .composer-dropdown-menu {
+  @apply border-zinc-600 bg-zinc-900;
+}
+:root.dark .sidebar-settings-provider-dropdown .composer-dropdown-search-input {
+  @apply border-zinc-600 bg-zinc-800 text-zinc-200;
+}
+:root.dark .sidebar-settings-provider-dropdown .composer-dropdown-option {
+  @apply text-zinc-200 hover:bg-zinc-700;
+}
+:root.dark .sidebar-settings-provider-dropdown .composer-dropdown-option.is-selected {
+  @apply bg-zinc-700;
+}
+
+.sidebar-settings-technical-model {
+  flex-direction: column;
+  align-items: stretch;
+}
+.sidebar-settings-technical-model .sidebar-settings-provider-dropdown {
+  width: 100%;
+  max-width: 100%;
+}
+.sidebar-settings-technical-model .composer-dropdown-trigger {
+  width: 100%;
+  justify-content: space-between;
+}
+.sidebar-settings-technical-model .composer-dropdown-value {
+  max-width: 100%;
 }
