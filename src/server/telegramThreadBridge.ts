@@ -4,6 +4,7 @@ import { cachedTelegramImage, splitTelegramReplyImages, telegramImageType, type 
 import type { AsyncQuestions, AsyncRequest } from './asyncQuestions.js'
 import { richHistory, richReply, sendRichMessage, type HistoryRow } from './telegramRichMessage.js'
 import { TelegramQuestions } from './telegramQuestions.js'
+import { TelegramThreadChoices, type TelegramPrompt } from './telegramThreadChoice.js'
 
 import {
   downloadTelegramFile, selectTelegramFile, telegramAttachment, TelegramFileTooLarge, type TelegramMedia,
@@ -17,6 +18,7 @@ type TelegramUpdate = {
     reply_to_message?: { message_id?: number; text?: string; from?: { is_bot?: boolean } }
     from?: {
       id?: number
+      language_code?: string
     }
     chat?: {
       id?: number
@@ -27,6 +29,7 @@ type TelegramUpdate = {
     data?: string
     from?: {
       id?: number
+      language_code?: string
     }
     message?: {
       message_id?: number
@@ -208,6 +211,10 @@ export class TelegramThreadBridge {
   private allowAllUsers = false
   private allowedUserIds = new Set<number>()
   private readonly threadIdByChatId = new Map<number, string>()
+  private readonly choices = new TelegramThreadChoices(
+    (method, payload) => this.callTelegramApi(method, payload),
+    () => this.listRecentThreads(),
+  )
   private readonly deliveryByThreadId = new Map<string, ThreadDelivery>()
   private sendProgress = false
   private active = false
@@ -255,6 +262,7 @@ export class TelegramThreadBridge {
   }
 
   stop(): void {
+    this.choices.clear()
     this.questions?.close()
     this.active = false
   }
@@ -262,9 +270,11 @@ export class TelegramThreadBridge {
   private async pollLoop(): Promise<void> {
     while (this.active) {
       try {
+        const token = this.token
         const updates = await this.getUpdates()
         this.lastError = ''
         for (const update of updates) {
+          if (!this.active || token !== this.token) break
           const updateId = typeof update.update_id === 'number' ? update.update_id : -1
           if (updateId >= 0) {
             this.nextUpdateOffset = Math.max(this.nextUpdateOffset, updateId + 1)
@@ -308,6 +318,7 @@ export class TelegramThreadBridge {
       throw new Error('Telegram bot token is required')
     }
     if (this.token && this.token !== normalizedToken) {
+      this.choices.clear()
       this.questions?.close()
       this.deliveryByThreadId.clear()
       this.threadIdByChatId.clear()
@@ -358,6 +369,7 @@ export class TelegramThreadBridge {
     const normalized = normalizeTelegramAllowlist(allowedUserIds)
     this.allowAllUsers = normalized.allowAllUsers
     this.allowedUserIds = new Set(normalized.allowedUserIds)
+    this.choices.clear(id => this.isAllowedSender(id))
   }
 
   connectThread(threadId: string, chatId: number, token?: string): void {
@@ -545,24 +557,28 @@ export class TelegramThreadBridge {
       return
     }
 
-    if (text === '/start') {
-      await this.sendTelegramMessage(chatId, this.helpMessage())
-      await this.sendThreadPicker(chatId)
-      return
-    }
-
-    if (text === '/threads') {
-      await this.sendThreadPicker(chatId)
-      return
-    }
-
-    if (text === '/newthread') {
-      const threadId = await this.createThreadForChat(chatId)
-      await this.sendTelegramMessage(chatId, `Mapped to new thread: ${threadId}`)
+    if (text === '/start' || text === '/threads') {
+      if (text === '/start') await this.sendTelegramMessage(chatId, this.helpMessage())
+      if (this.choices.has(chatId)) await this.choices.showList(chatId, senderId)
+      else await this.sendThreadPicker(chatId)
       return
     }
 
     const threadCommand = text.match(/^\/thread\s+(\S+)$/)
+    if ((threadCommand || text === '/newthread') && this.choices.has(chatId)) {
+      await this.choices.remind(chatId)
+      return
+    }
+
+    if (text === '/newthread') {
+      const token = this.token
+      const threadId = await this.createThread()
+      if (!this.active || token !== this.token || !this.isAllowedSender(senderId)) return
+      this.bindChatToThread(chatId, threadId)
+      await this.sendTelegramMessage(chatId, `Mapped to new thread: ${threadId}`)
+      return
+    }
+
     if (threadCommand) {
       const threadId = threadCommand[1]
       this.bindChatToThread(chatId, threadId)
@@ -631,15 +647,25 @@ export class TelegramThreadBridge {
       return
     }
 
-    const file = selectTelegramFile(message)
+    const mapped = this.threadIdByChatId.get(chatId)
+    if (!mapped) {
+      await this.choices.offer(chatId, senderId, message, this.defaultCwd, message.from?.language_code)
+      return
+    }
+    await this.forwardPrompt(chatId, senderId, message, mapped)
+  }
+
+  private async forwardPrompt(chatId: number, senderId: number, message: TelegramPrompt, target: string | null): Promise<boolean> {
     const token = this.token
     const mapped = this.threadIdByChatId.get(chatId)
-    let params: Record<string, unknown> = { input: [{ type: 'text', text }] }
+    const current = () => this.active && this.token === token && this.isAllowedSender(senderId)
+    const file = selectTelegramFile(message)
+    let params: Record<string, unknown> = { input: [{ type: 'text', text: message.text?.trim() ?? '' }] }
     if (file) {
       try {
         const bytes = await downloadTelegramFile(file, token, async id =>
           (await this.callTelegramApi('getFile', { file_id: id })).result)
-        if (!this.active || this.token !== token || !this.isAllowedSender(senderId)) return
+        if (!current()) return false
         if (message.voice) {
           const transcript = (await this.transcribeVoice?.(bytes, file.mime_type))?.trim()
           if (!transcript) throw new Error('Empty transcription')
@@ -649,26 +675,32 @@ export class TelegramThreadBridge {
           params = await telegramAttachment(message, file, bytes)
         }
       } catch (error) {
-        if (token !== this.token) return
+        if (!current()) return false
         await this.sendTelegramMessage(chatId, error instanceof TelegramFileTooLarge
           ? 'Файл превышает лимит Telegram в 20 МБ.'
           : message.voice
             ? 'Не удалось распознать голосовое сообщение. Проверьте диктовку в Codex UI или отправьте текст.'
             : 'Не удалось получить файл. Попробуйте отправить его ещё раз.')
-        return
+        return false
       }
     }
-    if (!this.active || this.token !== token || !this.isAllowedSender(senderId)) return
+    if (!current()) return false
     if (mapped !== this.threadIdByChatId.get(chatId)) {
       await this.sendTelegramMessage(chatId, 'Выбран другой чат. Отправьте сообщение заново.')
-      return
+      return false
     }
     try {
-      const threadId = await this.ensureThreadForChat(chatId)
+      // Only an explicit "new" button has a null target. Prepare media first.
+      const threadId = target ?? await this.createThread()
+      if (!current() || mapped !== this.threadIdByChatId.get(chatId)) return false
+      if (!mapped) this.bindChatToThread(chatId, threadId)
       await this.appServer.rpc('turn/start', { threadId, ...params })
+      return true
     } catch (error) {
+      if (!current()) return false
       const message = getErrorMessage(error, 'Failed to forward message to thread')
       await this.sendTelegramMessage(chatId, `Forward failed: ${message}`)
+      return false
     }
   }
 
@@ -697,7 +729,16 @@ export class TelegramThreadBridge {
       return
     }
 
-    if (!data.startsWith('thread:') || typeof chatId !== 'number') {
+    if (data.startsWith('dest:') && typeof chatId === 'number') {
+      const token = this.token
+      const choice = await this.choices.choose(chatId, senderId, callbackQuery.message?.message_id, callbackId, data, callbackQuery.from?.language_code)
+      if (!choice || !this.active || token !== this.token || !this.isAllowedSender(senderId) || this.threadIdByChatId.has(chatId)) return
+      const sent = await this.forwardPrompt(chatId, senderId, choice.prompt, choice.target)
+      if (this.active && token === this.token && this.isAllowedSender(senderId)) await choice.finish(sent)
+      return
+    }
+
+    if (!data.startsWith('thread:') || typeof chatId !== 'number' || this.choices.has(chatId)) {
       await this.answerCallbackQuery(callbackId, 'Invalid selection')
       return
     }
@@ -792,24 +833,18 @@ export class TelegramThreadBridge {
     return threads
   }
 
-  private async createThreadForChat(chatId: number): Promise<string> {
+  private async createThread(): Promise<string> {
     const response = asRecord(await this.appServer.rpc('thread/start', { cwd: this.defaultCwd }))
     const thread = asRecord(response?.thread)
     const threadId = typeof thread?.id === 'string' ? thread.id : ''
     if (!threadId) {
       throw new Error('thread/start did not return thread id')
     }
-    this.bindChatToThread(chatId, threadId)
     return threadId
   }
 
-  private async ensureThreadForChat(chatId: number): Promise<string> {
-    const existing = this.threadIdByChatId.get(chatId)
-    if (existing) return existing
-    return this.createThreadForChat(chatId)
-  }
-
   private bindChatToThread(chatId: number, threadId: string): void {
+    this.choices.drop(chatId)
     const previousThreadId = this.threadIdByChatId.get(chatId)
     if (previousThreadId && previousThreadId !== threadId) {
       this.questions?.close(undefined, chatId)
