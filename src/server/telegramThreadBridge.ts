@@ -1,4 +1,6 @@
 import { basename } from 'node:path'
+import type { AsyncQuestions, AsyncRequest } from './asyncQuestions.js'
+import { TelegramQuestions } from './telegramQuestions.js'
 
 import {
   downloadTelegramFile, selectTelegramFile, telegramAttachment, TelegramFileTooLarge, type TelegramMedia,
@@ -9,6 +11,7 @@ type TelegramUpdate = {
   message?: TelegramMedia & {
     message_id?: number
     text?: string
+    reply_to_message?: { message_id?: number; text?: string; from?: { is_bot?: boolean } }
     from?: {
       id?: number
     }
@@ -23,6 +26,7 @@ type TelegramUpdate = {
       id?: number
     }
     message?: {
+      message_id?: number
       chat?: {
         id?: number
       }
@@ -36,6 +40,7 @@ type AppServerLike = {
 }
 
 type TelegramThreadBridgeOptions = {
+  asyncQuestions?: Pick<AsyncQuestions, 'answer' | 'list'>
   transcribeVoice?: (data: Buffer, mime?: string) => Promise<string>
   readThreadTitle?: (threadId: string) => Promise<string>
   onChatSeen?: (chatId: number) => void
@@ -228,7 +233,7 @@ function finalReply(turn: Record<string, unknown> | null): string {
   const items = Array.isArray(turn?.items) ? turn.items : []
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = asRecord(items[index])
-    if (item?.type !== 'agentMessage' || isProgressPhase(item.phase)) continue
+    if (item?.type !== 'agentMessage' || item.delivery === 'async' || isProgressPhase(item.phase)) continue
     // Older providers omit phase. Only consider these messages at turn completion.
     return visibleAgentText(item)
   }
@@ -263,6 +268,8 @@ export class TelegramThreadBridge {
   private pollingTask: Promise<void> | null = null
   private nextUpdateOffset = 0
   private lastError = ''
+  private readonly questions?: TelegramQuestions
+  private readonly pendingQuestions?: () => AsyncRequest[]
   private readonly transcribeVoice?: TelegramThreadBridgeOptions['transcribeVoice']
   private readonly readThreadTitle?: TelegramThreadBridgeOptions['readThreadTitle']
   private readonly onChatSeen?: (chatId: number) => void
@@ -280,6 +287,14 @@ export class TelegramThreadBridge {
     this.onChatSeen = options.onChatSeen
     this.readThreadTitle = options.readThreadTitle
     this.transcribeVoice = options.transcribeVoice
+    const pending = options.asyncQuestions
+    if (pending) {
+      this.pendingQuestions = () => pending.list()
+      this.questions = new TelegramQuestions(
+        (method, payload) => this.callTelegramApi(method, payload),
+        (id, answers) => pending.answer(id, answers),
+      )
+    }
   }
 
   start(): void {
@@ -294,6 +309,7 @@ export class TelegramThreadBridge {
   }
 
   stop(): void {
+    this.questions?.close()
     this.active = false
   }
 
@@ -320,6 +336,7 @@ export class TelegramThreadBridge {
     if (!this.token) {
       throw new Error('Telegram bot token is not configured')
     }
+    const token = this.token
     const response = await fetch(this.apiUrl('getUpdates'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -330,6 +347,7 @@ export class TelegramThreadBridge {
       }),
     })
     const payload = asRecord(await response.json())
+    if (token !== this.token || !this.active) return []
     const result = Array.isArray(payload?.result) ? payload.result : []
     return result as TelegramUpdate[]
   }
@@ -342,6 +360,12 @@ export class TelegramThreadBridge {
     const normalizedToken = token.trim()
     if (!normalizedToken) {
       throw new Error('Telegram bot token is required')
+    }
+    if (this.token && this.token !== normalizedToken) {
+      this.questions?.close()
+      this.deliveryByThreadId.clear()
+      this.threadIdByChatId.clear()
+      this.nextUpdateOffset = 0
     }
     this.token = normalizedToken
     void this.syncBotCommands().catch(() => {})
@@ -509,6 +533,13 @@ export class TelegramThreadBridge {
     }
     this.markChatSeen(chatId)
 
+    const reply = message.reply_to_message
+    if (text && reply?.message_id && reply.from?.is_bot && reply.text?.startsWith('❓ ') && this.questions) {
+      const result = await this.questions.reply(chatId, reply.message_id, text)
+      await this.sendTelegramMessage(chatId, result)
+      return
+    }
+
     if (text === '/start') {
       await this.sendTelegramMessage(chatId, this.helpMessage())
       await this.sendThreadPicker(chatId)
@@ -656,6 +687,12 @@ export class TelegramThreadBridge {
     }
     if (!callbackId) return
 
+    if (data.startsWith('q:') && typeof chatId === 'number' && this.questions) {
+      const result = await this.questions.choose(chatId, callbackQuery.message?.message_id, data)
+      await this.answerCallbackQuery(callbackId, result)
+      return
+    }
+
     if (!data.startsWith('thread:') || typeof chatId !== 'number') {
       await this.answerCallbackQuery(callbackId, 'Invalid selection')
       return
@@ -774,6 +811,7 @@ export class TelegramThreadBridge {
   private bindChatToThread(chatId: number, threadId: string): void {
     const previousThreadId = this.threadIdByChatId.get(chatId)
     if (previousThreadId && previousThreadId !== threadId) {
+      this.questions?.close(undefined, chatId)
       const previous = this.deliveryByThreadId.get(previousThreadId)
       previous?.chats.delete(chatId)
       if (!previous?.chats.size) this.deliveryByThreadId.delete(previousThreadId)
@@ -788,6 +826,26 @@ export class TelegramThreadBridge {
     }
     delivery.chats.add(chatId)
     this.deliveryByThreadId.set(threadId, delivery)
+    for (const request of this.pendingQuestions?.() ?? []) {
+      if (request.params.threadId === threadId) this.enqueueQuestion(request, delivery, [chatId])
+    }
+  }
+
+  private enqueueQuestion(request: AsyncRequest, delivery: ThreadDelivery, chats = [...delivery.chats]): void {
+    const token = this.token
+    const current = () => this.active && token === this.token && this.pendingQuestions?.().includes(request)
+    delivery.pending = delivery.pending.then(async () => {
+      if (!current()) return
+      const title = delivery.title ?? await this.resolveThreadTitle(request.params.threadId)
+      for (const chatId of chats) {
+        if (!current() || !delivery.chats.has(chatId)) continue
+        try {
+          await this.questions?.open(request, chatId, title)
+        } catch {
+          this.lastError = 'Telegram question delivery failed'
+        }
+      }
+    })
   }
 
   private extractThreadId(notification: { method: string; params: unknown }): string {
@@ -811,6 +869,18 @@ export class TelegramThreadBridge {
   }
 
   private handleNotification(notification: { method: string; params: unknown }): void {
+    if (notification.method === 'server/request' || notification.method === 'server/request/resolved') {
+      const params = asRecord(notification.params)
+      if (params?.method !== 'codexui/asyncQuestions' || typeof params.id !== 'number') return
+      if (notification.method === 'server/request/resolved') {
+        this.questions?.close(params.id)
+      } else {
+        const request = this.pendingQuestions?.().find(row => row.id === params.id)
+        const delivery = request && this.deliveryByThreadId.get(request.params.threadId)
+        if (request && delivery) this.enqueueQuestion(request, delivery)
+      }
+      return
+    }
     if (notification.method === 'thread/name/updated') {
       const title = asRecord(notification.params)?.threadName
       this.updateThreadTitle(this.extractThreadId(notification), typeof title === 'string' ? title : '')
@@ -829,7 +899,7 @@ export class TelegramThreadBridge {
     let text: string
     if (progress) {
       const item = asRecord(params?.item)
-      if (!turnId || !isProgressPhase(item?.phase) || typeof item?.id !== 'string' || !item.id) return
+      if (!turnId || item?.delivery === 'async' || !isProgressPhase(item?.phase) || typeof item?.id !== 'string' || !item.id) return
       text = visibleAgentText(item)
       if (!text) return
       if (delivery.progressTurnId !== turnId) {

@@ -244,3 +244,12 @@ it('serializes literal WebUI text before the reply, regardless of progress, with
   await flush()
   expect(messages()).toEqual([[42, '🔵 <b>Дом</b>\n**Привет** &lt;ui&gt;'], [42, 'Done']])
 })
+
+it('does not send an asynchronous question as the final answer on cancellation', async () => {
+  const { item, complete, messages } = setup()
+  const question = { ...final, delivery: 'async', questions: [{ title: 'Pick one' }] }
+  item(question)
+  complete([question])
+  await flush()
+  expect(messages()).toEqual([])
+})

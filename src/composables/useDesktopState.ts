@@ -3072,7 +3072,7 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
     params: Record<string, unknown> | null,
   ): string {
     const normalized = method.trim()
-    if (!normalized) return normalized
+    if (!normalized || normalized === 'codexui/asyncQuestions') return normalized
 
     if (
       normalized === 'item/commandExecution/requestApproval' ||
@@ -3206,7 +3206,8 @@ export function useDesktopState(notify?: (alert: ThreadAlert) => void) {
       nextRows.push(request)
       if (threadId !== GLOBAL_SERVER_REQUEST_SCOPE) {
         const approval = isApprovalRequestMethod(request.method)
-        if (approval || request.method === 'item/tool/requestUserInput' || request.method === 'mcpServer/elicitation/request') {
+        if (approval || request.method === 'item/tool/requestUserInput' || request.method === 'codexui/asyncQuestions'
+            || request.method === 'mcpServer/elicitation/request') {
           notify?.({
             threadId,
             kind: approval ? 'approval' : 'response',

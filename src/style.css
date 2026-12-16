@@ -2000,3 +2000,12 @@
   --error: #fda4af;
   color: #f4f4f5;
 }
+
+:root.dark .async-question-form {
+  --surface: #202024;
+  --ink: #fafafa;
+  --muted: #b4b4bf;
+  --line: #45454f;
+  --accent: #96c5ff;
+  --tint: #1b3351;
+}

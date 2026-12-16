@@ -20,6 +20,7 @@ import { createJsonRpcLineReader } from './jsonRpcLineReader.js'
 import { handleReviewRoutes } from './reviewGit.js'
 import { handleSkillsRoutes } from './skillsRoutes.js'
 import { buildTextWithAttachments } from './turnAttachments.js'
+import { AsyncQuestions } from './asyncQuestions.js'
 import { TelegramThreadBridge } from './telegramThreadBridge.js'
 import {
   getRandomFreeKey,
@@ -5975,6 +5976,12 @@ class AppServerProcess {
   private stopping = false
   private readonly pending = new Map<number, { resolve: (value: unknown) => void; reject: (reason?: unknown) => void }>()
   private readonly notificationListeners = new Set<(value: { method: string; params: unknown }) => void>()
+  readonly asyncQuestions = new AsyncQuestions(
+    event => this.emitNotification(event),
+    (threadId, expectedTurnId, text) => this.rpc('turn/steer', {
+      threadId, expectedTurnId, input: [{ type: 'text', text }],
+    }),
+  )
   private readonly pendingServerRequests = new Map<number, PendingServerRequest>()
   private readonly streamEventsByThreadId = new Map<string, StreamEventFrame[]>()
   private readonly lastThreadReadSnapshotByThreadId = new Map<string, unknown>()
@@ -6065,6 +6072,7 @@ class AppServerProcess {
 
       this.pending.clear()
       this.pendingServerRequests.clear()
+      this.asyncQuestions.reset()
       this.process = null
       this.initialized = false
       this.initializePromise = null
@@ -6116,6 +6124,7 @@ class AppServerProcess {
   }
 
   private emitNotification(notification: { method: string; params: unknown }): void {
+    this.asyncQuestions.observe(notification)
     this.recordStreamEvent(notification)
     this.captureItemFromNotification(notification)
     const nThreadId = this.extractThreadIdFromParams(notification.params)
@@ -6493,7 +6502,7 @@ class AppServerProcess {
   }
 
   listPendingServerRequests(): PendingServerRequest[] {
-    return Array.from(this.pendingServerRequests.values())
+    return [...this.pendingServerRequests.values(), ...this.asyncQuestions.list()]
   }
 
   dispose(): void {
@@ -6512,6 +6521,7 @@ class AppServerProcess {
     }
     this.pending.clear()
     this.pendingServerRequests.clear()
+    this.asyncQuestions.reset()
 
     try {
       proc.stdin.end()
@@ -6945,7 +6955,9 @@ export function mirrorWebTurn(bridge: Pick<TelegramThreadBridge, 'forwardWebMess
   if (prompt) bridge.forwardWebMessage(request.threadId, prompt)
 }
 
-export function createTelegramThreadBridge(appServer: Pick<AppServerProcess, 'rpc' | 'onNotification'>): TelegramThreadBridge {
+export function createTelegramThreadBridge(
+  appServer: Pick<AppServerProcess, 'rpc' | 'onNotification'> & Partial<Pick<AppServerProcess, 'asyncQuestions'>>,
+): TelegramThreadBridge {
   return new TelegramThreadBridge({
     // Reading history does not load a saved thread into a restarted app-server.
     // Use the browser's one-shot resume path for sends, keeping list/read unchanged.
@@ -6954,6 +6966,7 @@ export function createTelegramThreadBridge(appServer: Pick<AppServerProcess, 'rp
       : appServer.rpc(method, params),
     onNotification: listener => appServer.onNotification(listener),
   }, {
+    asyncQuestions: appServer.asyncQuestions,
     transcribeVoice: transcribeTelegramVoice,
     readThreadTitle: async (threadId) => {
       // Match the sidebar's precedence without merging the entire title index.
@@ -7978,7 +7991,13 @@ export function createCodexBridgeMiddleware(): CodexBridgeMiddleware {
 
       if (req.method === 'POST' && url.pathname === '/codex-api/server-requests/respond') {
         const payload = await readJsonBody(req)
-        await appServer.respondToServerRequest(payload)
+        const response = asRecord(payload)
+        if (typeof response?.id === 'number' && response.id < 0) {
+          const answer = await appServer.asyncQuestions.answer(response.id, asRecord(response.result)?.answers)
+          telegramBridge.forwardWebMessage(answer.threadId, answer.text)
+        } else {
+          await appServer.respondToServerRequest(payload)
+        }
         setJson(res, 200, { ok: true })
         return
       }

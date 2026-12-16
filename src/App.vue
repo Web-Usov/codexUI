@@ -1068,8 +1068,14 @@
                     @hide="onHideSelectedThreadTerminal"
                     @terminal-focus-change="onTerminalFocusChange"
                   />
+                  <AsyncQuestionForm
+                    v-if="selectedThreadPendingRequest?.method === 'codexui/asyncQuestions'"
+                    :key="selectedThreadPendingRequest.id"
+                    :request="selectedThreadPendingRequest"
+                    :respond="respondToPendingServerRequest"
+                  />
                   <ThreadPendingRequestPanel
-                    v-if="selectedThreadPendingRequest"
+                    v-else-if="selectedThreadPendingRequest"
                     :request="selectedThreadPendingRequest"
                     :request-count="selectedThreadServerRequests.length"
                     :has-queue-above="selectedThreadQueuedMessages.length > 0"
@@ -1255,6 +1261,7 @@ import SidebarThreadTree from './components/sidebar/SidebarThreadTree.vue'
 import ContentHeader from './components/content/ContentHeader.vue'
 import SubagentPanel from './components/content/SubagentPanel.vue'
 import ThreadComposer from './components/content/ThreadComposer.vue'
+import AsyncQuestionForm from './components/content/AsyncQuestionForm.vue'
 import ThreadPendingRequestPanel from './components/content/ThreadPendingRequestPanel.vue'
 import QueuedMessages from './components/content/QueuedMessages.vue'
 import RateLimitStatus from './components/content/RateLimitStatus.vue'
@@ -1869,7 +1876,8 @@ const composerThreadContextId = computed(() => (isHomeRoute.value ? '__new-threa
 const composerSelectedModelId = computed(() => readModelIdForThread(composerThreadContextId.value))
 const selectedThreadPendingRequest = computed<UiServerRequest | null>(() => {
   const rows = selectedThreadServerRequests.value
-  return rows.length > 0 ? rows[rows.length - 1] : null
+  // Non-blocking questions must never hide an approval or a blocking input request.
+  return rows.filter(row => row.method !== 'codexui/asyncQuestions').at(-1) ?? rows.at(-1) ?? null
 })
 const composerCwd = computed(() => {
   if (isHomeRoute.value) return newThreadCwd.value.trim()
