@@ -30,13 +30,13 @@
 1. Open Settings → Telegram with an older configuration lacking `sendProgress`. Verify that **Receive progress messages** is unchecked. Map the chat with `/thread <id>`.
 2. Run a task that produces a visible commentary message, a tool event and a final answer. Check that only the answer arrives.
 3. Check **Receive progress messages**, save, reload, and confirm the checkbox stays checked. Repeat the task from the browser and from Telegram.
-4. Request an update containing a link and inline code, followed by a long final answer. Check the markers, then send `/current`.
+4. Request an update containing a link and inline code, followed by a long final answer. Rename the thread, repeat the task and check the new title. Then send `/current`.
 5. Restart the test app, reconnect the chat, and repeat. Try a turn with commentary followed by cancellation, then a different unmapped thread.
 6. Uncheck the option, save and repeat step 2 without restarting.
 
 #### Expected results
 - When enabled, each completed commentary or partial answer arrives once, in order, before the final answer. No deltas, reasoning items, tool output, repeated progress on cancellation or messages from unmapped threads arrive.
-- With progress enabled, each update starts with 🟡 and uses italics for prose. Code stays monospaced. Each final chunk starts with 🟢, with **Итог** only on the first chunk. Links and final Markdown retain their formatting. Commands and final-only mode have no markers.
+- With progress enabled, every chunk starts with 🟡 for updates or 🟢 for the final reply followed by the bold Codex thread title. The body starts on the next line. Progress prose is italicized and code stays monospaced. After renaming, the header shows the updated title. Links and final Markdown retain their formatting. Commands and final-only mode have no markers.
 - The setting applies to every mapped chat for the bot. Each chat receives only its own thread. Saving chat IDs preserves the setting. The final answer arrives once in either mode.
 
 #### Rollback/Cleanup

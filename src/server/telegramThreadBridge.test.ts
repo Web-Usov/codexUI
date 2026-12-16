@@ -4,7 +4,7 @@ import { TelegramThreadBridge } from './telegramThreadBridge'
 type Notification = { method: string; params: unknown }
 type Message = { chat_id: number; text: string }
 
-function setup() {
+function setup(readThreadTitle: (threadId: string) => Promise<string> = async () => 'Дом') {
   let notify!: (value: Notification) => void
   const rpc = vi.fn().mockResolvedValue({ thread: { turns: [] } })
   const send = vi.fn(async (_message: Message) => Response.json({ ok: true }))
@@ -23,7 +23,7 @@ function setup() {
       notify = listener
       return () => {}
     },
-  })
+  }, { readThreadTitle })
   bridge.connectThread('one', 42)
   const item = (value: unknown, threadId = 'one', turnId = 't') =>
     notify({ method: 'item/completed', params: { threadId, turnId, item: value } })
@@ -36,9 +36,9 @@ function setup() {
 const update = { type: 'agentMessage', id: 'a', phase: 'commentary', text: 'Checking' }
 const partial = { ...update, id: 'b', phase: 'partial_answer', text: 'First result' }
 const final = { ...update, id: 'c', phase: 'final_answer', text: 'Done' }
-const markedUpdate = '🟡 <i>Checking</i>'
-const markedPartial = '🟡 <i>First result</i>'
-const markedFinal = '🟢 <b>Итог</b>\n\nDone'
+const markedUpdate = '🟡 <b>Дом</b>\n<i>Checking</i>'
+const markedPartial = '🟡 <b>Дом</b>\n<i>First result</i>'
+const markedFinal = '🟢 <b>Дом</b>\nDone'
 const flush = () => new Promise(resolve => setImmediate(resolve))
 
 afterEach(() => {
@@ -142,7 +142,7 @@ it('stops a multipart progress message on remap without sending the remaining ch
   item({ ...update, text: 'a'.repeat(3600) })
   complete([final])
   await flush()
-  expect(messages()).toEqual([[42, '🟡 <i>' + 'a'.repeat(3500) + '</i>']])
+  expect(messages()).toEqual([[42, '🟡 <b>Дом</b>\n<i>' + 'a'.repeat(3500) + '</i>']])
 })
 
 it('italicizes progress prose while preserving links and code, and leaves final Markdown intact', async () => {
@@ -152,8 +152,8 @@ it('italicizes progress prose while preserving links and code, and leaves final 
   complete([{ ...final, text: '**Готово** & проверено' }])
   await flush()
   expect(messages()).toEqual([
-    [42, '🟡 <i>Смотрю <a href="https://example.org/1">PR</a> и </i><code>a_b_c</code>\n<pre><code class="language-js">a &lt; b</code></pre>'],
-    [42, '🟢 <b>Итог</b>\n\n<b>Готово</b> &amp; проверено'],
+    [42, '🟡 <b>Дом</b>\n<i>Смотрю <a href="https://example.org/1">PR</a> и </i><code>a_b_c</code>\n<pre><code class="language-js">a &lt; b</code></pre>'],
+    [42, '🟢 <b>Дом</b>\n<b>Готово</b> &amp; проверено'],
   ])
 })
 
@@ -166,13 +166,13 @@ it('preserves both indicators if Telegram rejects HTML and needs plain text', as
   await flush()
   expect(send.mock.calls.map(([message]) => message)).toEqual([
     { chat_id: 42, text: markedUpdate, parse_mode: 'HTML' },
-    { chat_id: 42, text: '🟡 Checking' },
+    { chat_id: 42, text: '🟡 Дом\nChecking' },
     { chat_id: 42, text: markedFinal, parse_mode: 'HTML' },
-    { chat_id: 42, text: '🟢 Итог\n\nDone' },
+    { chat_id: 42, text: '🟢 Дом\nDone' },
   ])
 })
 
-it('marks each Telegram chunk but only adds one final heading', async () => {
+it('includes the thread title on every Telegram chunk', async () => {
   const { bridge, item, complete, messages } = setup()
   bridge.configureProgress(true)
   const first = 'a'.repeat(3500)
@@ -180,7 +180,57 @@ it('marks each Telegram chunk but only adds one final heading', async () => {
   complete([{ ...final, text: first + 'c' }])
   await flush()
   expect(messages()).toEqual([
-    [42, '🟡 <i>' + first + '</i>'], [42, '🟡 <i>b</i>'],
-    [42, '🟢 <b>Итог</b>\n\n' + first], [42, '🟢 c'],
+    [42, '🟡 <b>Дом</b>\n<i>' + first + '</i>'], [42, '🟡 <b>Дом</b>\n<i>b</i>'],
+    [42, '🟢 <b>Дом</b>\n' + first], [42, '🟢 <b>Дом</b>\nc'],
   ])
+})
+
+it('resolves the title once for all recipients, escapes it and picks up a rename mid-turn', async () => {
+  const title = vi.fn(async () => '  A < B\n & C ')
+  const { bridge, notify, item, complete, messages } = setup(title)
+  bridge.configureProgress(true)
+  bridge.connectThread('one', 43)
+  item(update)
+  item(partial)
+  await flush()
+  expect(title).toHaveBeenCalledExactlyOnceWith('one')
+  expect(messages()[0]).toEqual([42, '🟡 <b>A &lt; B &amp; C</b>\n<i>Checking</i>'])
+  expect(messages()[3]).toEqual([43, '🟡 <b>A &lt; B &amp; C</b>\n<i>First result</i>'])
+  notify({ method: 'thread/name/updated', params: { threadId: 'one', threadName: 'Новый чат' } })
+  complete([final])
+  await flush()
+  expect(messages().slice(4)).toEqual([
+    [42, '🟢 <b>Новый чат</b>\nDone'], [43, '🟢 <b>Новый чат</b>\nDone'],
+  ])
+})
+
+it('does not request titles in final-only mode and still delivers replies when title lookup fails', async () => {
+  const title = vi.fn().mockRejectedValue(new Error('unavailable'))
+  const { bridge, complete, messages } = setup(title)
+  complete([final])
+  await flush()
+  expect(title).not.toHaveBeenCalled()
+  bridge.configureProgress(true)
+  complete([final], 'next')
+  await flush()
+  expect(messages()).toEqual([[42, 'Done'], [42, '🟢 <b>Без названия</b>\nDone']])
+})
+
+it('bounds the time spent waiting for a title and keeps the final answer in order', async () => {
+  vi.useFakeTimers()
+  try {
+    const title = vi.fn(() => new Promise<string>(() => {}))
+    const { bridge, item, complete, messages } = setup(title)
+    bridge.configureProgress(true)
+    item(update)
+    complete([final])
+    await vi.advanceTimersByTimeAsync(2100)
+    expect(title).toHaveBeenCalledTimes(1)
+    expect(messages()).toEqual([
+      [42, '🟡 <b>Без названия</b>\n<i>Checking</i>'],
+      [42, '🟢 <b>Без названия</b>\nDone'],
+    ])
+  } finally {
+    vi.useRealTimers()
+  }
 })

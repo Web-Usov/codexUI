@@ -174,7 +174,7 @@ Bot commands:
 - `/whoami` show your Telegram user/chat IDs and authorization state
 - `/help` show command reference
 
-In **Settings → Telegram**, enable **Receive progress messages** and save to forward completed Codex progress updates to all linked chats, each for its own thread. This is off by default. With updates enabled, 🟡 marks italic progress text and 🟢 **Итог** introduces the final reply. Only assistant messages marked as commentary or partial answers are forwarded early. Models without phase labels still send just the final reply. Streaming fragments, reasoning events and tool output are excluded.
+In **Settings → Telegram**, enable **Receive progress messages** and save to forward completed Codex progress updates to all linked chats, each for its own thread. This is off by default. With updates enabled, each message begins with 🟡 for progress or 🟢 for the final reply, followed by the Codex thread title in bold. The body starts on the next line. Progress text is italicized. Only assistant messages marked as commentary or partial answers are forwarded early. Models without phase labels still send just the final reply. Streaming fragments, reasoning events and tool output are excluded.
 
 Outgoing assistant messages are sent with Telegram `parse_mode=HTML` for formatting, with automatic plain-text fallback if HTML delivery fails.
 

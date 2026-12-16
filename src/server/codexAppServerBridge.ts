@@ -2449,7 +2449,7 @@ function readNonEmptyString(value: unknown): string {
   return typeof value === 'string' && value.trim().length > 0 ? value : ''
 }
 
-function readThreadArchiveFallbackName(threadReadResult: unknown): string {
+function readThreadDisplayName(threadReadResult: unknown): string {
   const record = asRecord(threadReadResult)
   const thread = asRecord(record?.thread)
   return (
@@ -2510,7 +2510,7 @@ export async function callRpcWithArchiveRecovery(
 
     await appServer.rpc('thread/name/set', {
       threadId,
-      name: readThreadArchiveFallbackName(threadReadResult),
+      name: readThreadDisplayName(threadReadResult),
     })
     return appServer.rpc(method, params ?? null)
   }
@@ -6928,6 +6928,14 @@ function getSharedBridgeState(): SharedBridgeState {
     methodCatalog: new MethodCatalog(),
     backendQueueProcessor,
     telegramBridge: new TelegramThreadBridge(appServer, {
+      readThreadTitle: async (threadId) => {
+        // Match the sidebar's precedence without merging the entire title index.
+        const indexed = (await readThreadTitlesFromSessionIndex()).titles[threadId]
+        if (indexed) return indexed
+        const local = (await readThreadTitleCache()).titles[threadId]
+        if (local) return local
+        return readThreadDisplayName(await appServer.rpc('thread/read', { threadId, includeTurns: false }))
+      },
       onChatSeen: (chatId) => {
         void rememberTelegramChatId(chatId).catch(() => {})
       },
@@ -8982,6 +8990,7 @@ export function createCodexBridgeMiddleware(): CodexBridgeMiddleware {
         const cache = await readThreadTitleCache()
         const next = title ? updateThreadTitleCache(cache, id, title) : removeFromThreadTitleCache(cache, id)
         await writeThreadTitleCache(next)
+        telegramBridge.updateThreadTitle(id, title)
         setJson(res, 200, { ok: true })
         return
       }

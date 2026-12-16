@@ -32,6 +32,7 @@ type AppServerLike = {
 }
 
 type TelegramThreadBridgeOptions = {
+  readThreadTitle?: (threadId: string) => Promise<string>
   onChatSeen?: (chatId: number) => void
 }
 
@@ -229,7 +230,14 @@ function finalReply(turn: Record<string, unknown> | null): string {
   return ''
 }
 
+function telegramTitle(value: string): string {
+  const title = value.trim().replace(/\s+/g, ' ')
+  const chars = Array.from(title.slice(0, 256))
+  return chars.length > 120 ? chars.slice(0, 119).join('') + '…' : title || 'Без названия'
+}
+
 type ThreadDelivery = {
+  title?: string
   chats: Set<number>
   progressTurnId: string
   progressIds: Set<string>
@@ -250,6 +258,7 @@ export class TelegramThreadBridge {
   private pollingTask: Promise<void> | null = null
   private nextUpdateOffset = 0
   private lastError = ''
+  private readonly readThreadTitle?: TelegramThreadBridgeOptions['readThreadTitle']
   private readonly onChatSeen?: (chatId: number) => void
 
   constructor(appServer: AppServerLike, options: TelegramThreadBridgeOptions = {}) {
@@ -263,6 +272,7 @@ export class TelegramThreadBridge {
         .filter(Boolean),
     )
     this.onChatSeen = options.onChatSeen
+    this.readThreadTitle = options.readThreadTitle
   }
 
   start(): void {
@@ -342,6 +352,27 @@ export class TelegramThreadBridge {
     }
   }
 
+  updateThreadTitle(threadId: string, title: string): void {
+    const delivery = this.deliveryByThreadId.get(threadId)
+    if (delivery) delivery.title = title ? telegramTitle(title) : undefined
+  }
+
+  private async resolveThreadTitle(threadId: string): Promise<string> {
+    // Metadata is optional. A stalled lookup must not block the delivery queue.
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      const title = await Promise.race([
+        this.readThreadTitle?.(threadId),
+        new Promise<string>(resolve => { timer = setTimeout(() => resolve(''), 2000) }),
+      ])
+      return telegramTitle(title ?? '')
+    } catch {
+      return 'Без названия'
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
   configureProgress(enabled: boolean): void {
     this.sendProgress = enabled
   }
@@ -380,25 +411,25 @@ export class TelegramThreadBridge {
   private async sendTelegramMessage(
     chatId: number,
     text: string,
-    options: { replyMarkup?: unknown; canSend?: () => boolean; kind?: 'progress' | 'final' } = {},
+    options: { replyMarkup?: unknown; canSend?: () => boolean; header?: { title: string; progress: boolean } } = {},
   ): Promise<void> {
     const chunks = splitTelegramText(text)
     if (chunks.length === 0) return
+    const { header } = options
+    const marker = header?.progress ? '🟡' : '🟢'
+    const htmlHeader = header ? `${marker} <b>${escapeHtml(header.title)}</b>\n` : ''
 
     for (let index = 0; index < chunks.length; index += 1) {
       if (options.canSend && !options.canSend()) return
       const chunk = chunks[index]
       const replyMarkup = index === 0 ? options.replyMarkup : undefined
-      const progress = options.kind === 'progress'
-      const marker = progress ? '🟡 ' : options.kind === 'final' ? '🟢 ' : ''
-      const heading = options.kind === 'final' && index === 0
-      const htmlChunk = marker + (heading ? '<b>Итог</b>\n\n' : '') + renderMarkdownToTelegramHtml(chunk, progress)
+      const htmlChunk = htmlHeader + renderMarkdownToTelegramHtml(chunk, header?.progress)
       try {
         await this.sendMessageRequest(chatId, htmlChunk, { replyMarkup, parseMode: 'HTML' })
       } catch (error) {
         if (error instanceof Error && error.name === 'TimeoutError') throw error
         if (options.canSend && !options.canSend()) return
-        const plainChunk = marker + (heading ? 'Итог\n\n' : '') + chunk
+        const plainChunk = header ? `${marker} ${header.title}\n${chunk}` : chunk
         await this.sendMessageRequest(chatId, plainChunk, { replyMarkup })
       }
     }
@@ -744,6 +775,11 @@ export class TelegramThreadBridge {
   }
 
   private handleNotification(notification: { method: string; params: unknown }): void {
+    if (notification.method === 'thread/name/updated') {
+      const title = asRecord(notification.params)?.threadName
+      this.updateThreadTitle(this.extractThreadId(notification), typeof title === 'string' ? title : '')
+      return
+    }
     const progress = notification.method === 'item/completed'
     if (!this.active || (progress && !this.sendProgress)) return
     if (!progress && notification.method !== 'turn/completed') return
@@ -780,12 +816,21 @@ export class TelegramThreadBridge {
     delivery.pending = delivery.pending.then(async () => {
       if (!enabled()) return
       const reply = text || await this.readAssistantReply(threadId, turnId)
-      if (!reply) return
+      if (!reply) {
+        if (!progress) delivery.title = undefined
+        return
+      }
+      // Share a single lookup across recipients and chunks, then refresh next turn.
+      if (this.sendProgress && !delivery.title) {
+        const title = await this.resolveThreadTitle(threadId)
+        delivery.title ??= title
+      }
+      const header = this.sendProgress && delivery.title ? { title: delivery.title, progress } : undefined
+      if (!progress) delivery.title = undefined
       for (const chatId of chatIds) {
         const canSend = () => enabled() && delivery.chats.has(chatId)
         try {
-          const kind = progress ? 'progress' : this.sendProgress ? 'final' : undefined
-          await this.sendTelegramMessage(chatId, reply, { canSend, kind })
+          await this.sendTelegramMessage(chatId, reply, { canSend, header })
         } catch {
           // A failed chat must not block other recipients or the final answer.
           this.lastError = 'Telegram message delivery failed'
