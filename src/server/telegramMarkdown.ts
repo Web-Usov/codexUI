@@ -33,7 +33,7 @@ function wrap(html: string, tag: string): string {
   ).join('')
 }
 
-export function renderTelegramMarkdown(markdown: string, { progress = false, plain = false } = {}): string {
+export function renderTelegramMarkdown(markdown: string, { progress = false, plain = false, rich = false } = {}): string {
   const literal = plain ? (value: string) => value : escapeHtml
   function render(segment: InlineSegment): string {
     if (segment.kind === 'code') return plain ? segment.value : `<code>${escapeHtml(segment.value)}</code>`
@@ -50,10 +50,14 @@ export function renderTelegramMarkdown(markdown: string, { progress = false, pla
 
   function renderLine(line: string): string {
     if (!line) return ''
-    if (/^ {0,3}(?:-{3,}|\*{3,}|_{3,})[ \t]*$/u.test(line)) return '───'
-    const title = /^ {0,3}#{1,6}[ \t]+(.+)$/u.exec(line)
-    let body = applyInlineMarkdownMarkers(tokenize(title?.[1] ?? line)).map(render).join('')
+    if (/^ {0,3}(?:-{3,}|\*{3,}|_{3,})[ \t]*$/u.test(line)) return rich ? '<hr/>' : '───'
+    const title = /^ {0,3}(#{1,6})[ \t]+(.+)$/u.exec(line)
+    let body = applyInlineMarkdownMarkers(tokenize(title?.[2] ?? line)).map(render).join('')
     if (plain) return body
+    if (rich) {
+      const tag = title ? `h${title[1].length}` : 'p'
+      return `<${tag}>${body}</${tag}>`
+    }
     if (title) body = wrap(body.replace(/<\/?b>/gu, ''), 'b')
     return progress ? wrap(body, 'i') : body
   }

@@ -67,6 +67,7 @@ it.each(['loaded', 'unloaded', 'missing', 'timeout', 'retry failed'])(
           { update_id: 2, message: { from: { id: 42 }, chat: { id: 77 }, text: 'Проверь' } },
         ] })
       }
+      if (url.endsWith('/sendRichMessage')) sent.push(JSON.parse(String(init.body)).rich_message.html)
       if (url.endsWith('/sendMessage')) sent.push(JSON.parse(String(init.body)).text)
       return Response.json({ ok: true })
     })

@@ -1,7 +1,8 @@
 import { basename } from 'node:path'
 import { escapeHtml, renderTelegramMarkdown } from './telegramMarkdown.js'
-import { splitTelegramReplyImages, loadTelegramOutgoingImage, type TelegramReplyPart, type TelegramOutgoingImage } from './telegramOutgoingImages.js'
+import { cachedTelegramImage, splitTelegramReplyImages, telegramImageType, type TelegramImageCache, type TelegramReplyPart, type TelegramOutgoingImage } from './telegramOutgoingImages.js'
 import type { AsyncQuestions, AsyncRequest } from './asyncQuestions.js'
+import { richHistory, richReply, sendRichMessage, type HistoryRow } from './telegramRichMessage.js'
 import { TelegramQuestions } from './telegramQuestions.js'
 
 import {
@@ -62,7 +63,7 @@ type TelegramMessageOptions = {
   replyMarkup?: unknown
   canSend?: () => boolean
   header?: { title: string; progress: boolean; user?: boolean }
-  media?: { parts: TelegramReplyPart[]; cache: Map<string, Promise<TelegramOutgoingImage | null>> }
+  media?: { parts: TelegramReplyPart[]; cache: TelegramImageCache }
 }
 
 type TelegramBotCommand = {
@@ -395,9 +396,7 @@ export class TelegramThreadBridge {
         if (options.canSend && !options.canSend()) return
         if (part.type === 'text') await this.sendTelegramMessage(chatId, part.text, plainOptions)
         else {
-          let loading = media.cache.get(part.source)
-          if (!loading) { loading = loadTelegramOutgoingImage(part.source); media.cache.set(part.source, loading) }
-          const image = await loading
+          const image = await cachedTelegramImage(media.cache, part.source)
           if (options.canSend && !options.canSend()) return
           let sent = false
           if (image) {
@@ -469,7 +468,7 @@ export class TelegramThreadBridge {
         && (response.status === 400 || parsed.error_code === 400)) return upload('sendDocument')
       throw new Error('Telegram image delivery failed')
     }
-    return upload(image.kind === 'file' && /\.(?:gif|svg)$/iu.test(image.name) ? 'sendDocument' : 'sendPhoto')
+    return upload(telegramImageType(image) === 'document' ? 'sendDocument' : 'sendPhoto')
   }
 
   private async sendMessageRequest(
@@ -950,10 +949,18 @@ export class TelegramThreadBridge {
       const header = (user || this.sendProgress) && delivery.title ? { title: delivery.title, progress, user } : undefined
       if (kind === 'final') delivery.title = undefined
       const parts = user ? [] : splitTelegramReplyImages(reply)
-      const media = parts.some(part => part.type === 'image') ? { parts, cache: new Map<string, Promise<TelegramOutgoingImage | null>>() } : undefined
+      const cache: TelegramImageCache = new Map()
+      const media = parts.some(part => part.type === 'image') ? { parts, cache } : undefined
+      const hasRecipient = () => enabled() && chatIds.some(id => delivery.chats.has(id))
+      if (!hasRecipient()) return
+      const post = kind === 'final' ? await richReply(
+        parts, header ? `${MESSAGE_MARKERS.final} <b>${escapeHtml(header.title)}</b>` : '', cache, hasRecipient,
+      ) : null
       for (const chatId of chatIds) {
         const canSend = () => enabled() && delivery.chats.has(chatId)
+        if (!canSend()) continue
         try {
+          if (post && await sendRichMessage(this.apiUrl('sendRichMessage'), chatId, post)) continue
           await this.sendTelegramMessage(chatId, reply, { canSend, header, media })
         } catch {
           // A failed chat must not block other recipients or the final answer.
@@ -977,9 +984,12 @@ export class TelegramThreadBridge {
   }
 
   private async sendThreadHistory(chatId: number, threadId: string): Promise<void> {
+    const token = this.token
+    const canSend = () => this.active && token === this.token && this.threadIdByChatId.get(chatId) === threadId
     const response = asRecord(await this.appServer.rpc('thread/read', { threadId, includeTurns: true }))
     const thread = asRecord(response?.thread)
     const turns = Array.isArray(thread?.turns) ? thread.turns : []
+    if (!canSend()) return
     const historyRows: { marker: string; text: string }[] = []
 
     for (const turn of turns) {
@@ -1014,7 +1024,7 @@ export class TelegramThreadBridge {
     // Fit one Telegram message without splitting a marker from its text.
     const heading = 'Recent history:\n\n'
     let remaining = TELEGRAM_MESSAGE_MAX_LENGTH - heading.length
-    const rows: { prefix: string; body: string; user: boolean }[] = []
+    const rows: HistoryRow[] = []
     for (const { marker, text } of historyRows.slice(-12).reverse()) {
       const available = remaining - marker.length - 1
       if (available < 2) break
@@ -1024,10 +1034,12 @@ export class TelegramThreadBridge {
       rows.unshift({ prefix, body, user: marker === MESSAGE_MARKERS.user })
       remaining -= prefix.length + body.length + 2
     }
+    if (await sendRichMessage(this.apiUrl('sendRichMessage'), chatId, richHistory(heading, rows))) return
+    if (!canSend()) return
     // Render before adding markers so a leading heading still starts a line.
     await this.sendFormattedMessage(chatId, plain => heading + rows.map(({ prefix, body, user }) => {
       if (user) return prefix + (plain ? body : escapeHtml(body))
       return prefix + renderTelegramMarkdown(body, { plain })
-    }).join('\n\n'))
+    }).join('\n\n'), undefined, canSend)
   }
 }

@@ -5,6 +5,21 @@ import { fileURLToPath } from 'node:url'
 
 export type TelegramReplyPart = { type: 'text'; text: string } | { type: 'image'; alt: string; source: string }
 export type TelegramOutgoingImage = { kind: 'url'; url: string } | { kind: 'file'; blob: Blob; name: string }
+export type TelegramImageCache = Map<string, Promise<TelegramOutgoingImage | null>>
+
+export function cachedTelegramImage(cache: TelegramImageCache, source: string): Promise<TelegramOutgoingImage | null> {
+  let loading = cache.get(source)
+  if (!loading) {
+    loading = loadTelegramOutgoingImage(source)
+    cache.set(source, loading)
+  }
+  return loading
+}
+
+export function telegramImageType(image: TelegramOutgoingImage): 'photo' | 'document' {
+  const name = image.kind === 'file' ? image.name : image.url.split(/[?#]/u, 1)[0]
+  return /\.(?:gif|svg)$/iu.test(name) ? 'document' : 'photo'
+}
 const MAX_IMAGES = 8
 const MAX_PHOTO_BYTES = 10 * 1024 * 1024
 

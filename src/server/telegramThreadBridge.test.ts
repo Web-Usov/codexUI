@@ -12,6 +12,8 @@ function setup(readThreadTitle: (threadId: string) => Promise<string> = async ()
   let receive!: (updates: unknown[]) => void
   const rpc = vi.fn().mockResolvedValue({ thread: { turns: [] } })
   const send = vi.fn(async (_message: Message) => Response.json({ ok: true }))
+  // Exercise the existing fallback cases against a Bot API without rich messages.
+  const rich = vi.fn(async (_body: string | FormData) => Response.json({ ok: false, error_code: 404 }, { status: 404 }))
   const media = vi.fn(async (_method: string, _body: string | FormData) => Response.json({ ok: true }))
   vi.stubEnv('TELEGRAM_BOT_TOKEN', 'fixture')
   vi.stubEnv('TELEGRAM_ALLOWED_USER_IDS', '42')
@@ -19,6 +21,7 @@ function setup(readThreadTitle: (threadId: string) => Promise<string> = async ()
     if (url.endsWith('/getUpdates')) return new Promise<Response>(resolve => {
       receive = updates => resolve(Response.json({ ok: true, result: updates }))
     })
+    if (url.endsWith('/sendRichMessage')) return rich(init.body as string | FormData)
     if (/\/(?:sendPhoto|sendDocument)$/u.test(url)) return media(url.split('/').at(-1)!, init.body as string | FormData)
     if (url.endsWith('/sendMessage')) {
       const message = JSON.parse(String(init.body))
@@ -39,7 +42,7 @@ function setup(readThreadTitle: (threadId: string) => Promise<string> = async ()
   const complete = (items: unknown[], id = 't') =>
     notify({ method: 'turn/completed', params: { threadId: 'one', turn: { id, items } } })
   const messages = () => send.mock.calls.map(([message]) => [message.chat_id, message.text])
-  return { bridge, notify, item, complete, send, media, messages, rpc, receive }
+  return { bridge, notify, item, complete, send, media, rich, messages, rpc, receive }
 }
 
 const update = { type: 'agentMessage', id: 'a', phase: 'commentary', text: 'Checking' }
@@ -390,6 +393,149 @@ async function replyImage(): Promise<string> {
   await writeFile(path, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64'))
   return path
 }
+
+function setupRich() {
+  const s = setup()
+  s.rich.mockImplementation(async () => Response.json({ ok: true }))
+  return s
+}
+
+it('sends one final post with a single header, an uploaded photo between paragraphs and a URL photo', async () => {
+  const path = await replyImage()
+  const s = setupRich()
+  s.bridge.configureProgress(true)
+  const text = `Before\n![Cat](<${path}>)\nAfter\n![Plot](https://example.org/a_b.png)`
+  s.complete([{ ...final, text }])
+  s.complete([final])
+  await vi.waitFor(() => expect(s.rich).toHaveBeenCalledOnce())
+  const form = s.rich.mock.calls[0][0] as FormData
+  expect(form.get('chat_id')).toBe('42')
+  const post = JSON.parse(String(form.get('rich_message')))
+  expect(post.markdown).toBe('<p>🟢 <b>Дом</b></p>\n\nBefore\n\n![](tg://photo?id=image0 "Cat")\n\nAfter\n\n![](tg://photo?id=image1 "Plot")')
+  expect(post.media).toEqual([
+    { id: 'image0', media: { type: 'photo', media: 'attach://image0' } },
+    { id: 'image1', media: { type: 'photo', media: 'https://example.org/a_b.png' } },
+  ])
+  expect((form.get('image0') as File).type).toBe('image/png')
+  expect(s.send).not.toHaveBeenCalled()
+  expect(s.media).not.toHaveBeenCalled()
+})
+
+it('sends long Markdown as one rich message without a header when progress is off', async () => {
+  const s = setupRich()
+  const text = '# Result\n\n| A | B |\n|---|---|\n| a | b |\n\n' + 'x'.repeat(22000)
+  s.complete([{ ...final, text }])
+  await flush()
+  expect(s.rich).toHaveBeenCalledOnce()
+  expect(JSON.parse(String(s.rich.mock.calls[0][0]))).toEqual({ chat_id: 42, rich_message: { markdown: text } })
+  expect(s.send).not.toHaveBeenCalled()
+  expect(s.rpc).not.toHaveBeenCalled()
+})
+
+it('keeps mirrored prompts and progress on the existing path and never interprets code as media', async () => {
+  const s = setupRich()
+  s.bridge.configureProgress(true)
+  s.bridge.forwardWebMessage('one', '![User](/tmp/photo.jpg)')
+  s.item(update)
+  s.complete([{ ...final, text: '`![Cat](/tmp/photo.jpg)`' }])
+  await flush()
+  expect(s.messages()).toEqual([[42, '🔵 <b>Дом</b>\n![User](/tmp/photo.jpg)'], [42, markedUpdate]])
+  expect(s.media).not.toHaveBeenCalled()
+  expect(s.rich).toHaveBeenCalledOnce()
+  const post = JSON.parse(String(s.rich.mock.calls[0][0])).rich_message
+  expect(post.media).toBeUndefined()
+  expect(JSON.stringify(post)).toContain('![Cat](/tmp/photo.jpg)')
+})
+
+it('uses the same rich history in both entry points without uploading old files or parsing user Markdown', async () => {
+  const s = setupRich()
+  const items = [
+    { type: 'userMessage', content: [{ type: 'text', text: '**literal** <img src="x">' }] },
+    update, { ...final, text: '# Result\n**Done**\n![Old](/tmp/old.png)' },
+  ]
+  s.rpc.mockResolvedValue({ thread: { turns: [{ items }] } })
+  const chat = { id: 42 }
+  s.receive([{ callback_query: { id: 'select', from: chat, message: { chat }, data: 'thread:saved' } }, historyCommand])
+  await flush()
+  expect(s.rich).toHaveBeenCalledTimes(2)
+  expect(s.rich.mock.calls[0]).toEqual(s.rich.mock.calls[1])
+  const post = JSON.parse(String(s.rich.mock.calls[0][0])).rich_message
+  expect(post.html).toContain('🔵 **literal** &lt;img')
+  expect(post.html).toContain('🟡 Checking')
+  expect(post.html).toContain('🟢 Result')
+  expect(post.html).toContain('<b>Done</b>')
+  expect(post.html).not.toContain('/tmp/old.png')
+  expect(s.messages()).toEqual([[42, 'Connected to thread: saved']])
+  expect(s.rpc).toHaveBeenCalledTimes(2)
+})
+
+it('falls back only for the recipient where the rich post was rejected and reuses the loaded file', async () => {
+  const path = await replyImage()
+  const s = setupRich()
+  s.bridge.connectThread('one', 43)
+  s.rich.mockImplementationOnce(async () => {
+    await unlink(path)
+    return Response.json({ ok: false, error_code: 400 }, { status: 400 })
+  })
+  s.complete([{ ...final, text: `Before\n![Photo](<${path}>)\nAfter` }])
+  await vi.waitFor(() => expect(s.rich).toHaveBeenCalledTimes(2))
+  expect(s.messages()).toEqual([[42, 'Before'], [42, 'After']])
+  expect(s.media).toHaveBeenCalledOnce()
+  const second = s.rich.mock.calls[1][0] as FormData
+  expect(second.get('chat_id')).toBe('43')
+  expect((second.get('image0') as File).size).toBeGreaterThan(0)
+})
+
+it.each(['timeout', 'network', 'invalid', '429', '500'])('does not duplicate a rich reply after %s', async failure => {
+  const s = setupRich()
+  s.rich.mockImplementationOnce(async () => {
+    if (failure === 'timeout') throw new DOMException('Timed out', 'TimeoutError')
+    if (failure === 'network') throw new TypeError('Fetch failed')
+    if (failure === 'invalid') return new Response('...')
+    return Response.json({ ok: false, error_code: Number(failure) }, { status: Number(failure) })
+  })
+  s.complete([{ ...final, text: 'Before\n![Photo](https://example.org/a.png)\nAfter' }])
+  await flush()
+  expect(s.rich).toHaveBeenCalledOnce()
+  expect(s.send).not.toHaveBeenCalled()
+  expect(s.media).not.toHaveBeenCalled()
+  expect(s.bridge.getStatus().lastError).toContain('delivery failed')
+})
+
+it('does not send a fallback to a chat that switched threads while the post was in flight', async () => {
+  const s = setupRich()
+  s.rich.mockImplementationOnce(async () => {
+    s.bridge.connectThread('two', 42)
+    return Response.json({ ok: false, error_code: 400 }, { status: 400 })
+  })
+  s.complete([final])
+  await flush()
+  expect(s.rich).toHaveBeenCalledOnce()
+  expect(s.send).not.toHaveBeenCalled()
+})
+
+it('uses the existing chunker for oversized replies without attempting an invalid post', async () => {
+  const s = setupRich()
+  const text = 'x'.repeat(32769)
+  s.complete([{ ...final, text }])
+  await flush()
+  expect(s.rich).not.toHaveBeenCalled()
+  expect(s.messages().map(([, message]) => message).join('')).toBe(text)
+})
+
+it('keeps captions, raw HTML and missing media from injecting extra blocks or leaking local paths', async () => {
+  const s = setupRich()
+  const text = '<tg-button type="copy_text">example</tg-button>\n![Missing](/nonexistent/old.png)\n![A "quote" & B](https://example.org/img.svg)\nAfter'
+  s.complete([{ ...final, text }])
+  await vi.waitFor(() => expect(s.rich).toHaveBeenCalledOnce())
+  const post = JSON.parse(String(s.rich.mock.calls[0][0])).rich_message
+  expect(post.markdown).toContain('&lt;tg-button')
+  expect(post.markdown).toContain('[Image unavailable] Missing')
+  expect(post.markdown).not.toContain('/nonexistent')
+  expect(post.markdown).toContain('![](tg://document?id=image0 "A &quot;quote&quot; &amp; B")')
+  expect(post.markdown).toMatch(/After$/u)
+  expect(post.media).toEqual([{ id: 'image0', media: { type: 'document', media: 'https://example.org/img.svg' } }])
+})
 
 it('uploads an assistant image between surrounding text, with the title and alt as caption', async () => {
   const path = await replyImage()

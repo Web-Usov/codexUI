@@ -184,9 +184,11 @@ For structured asynchronous questions (❓), choose an option or type an answer 
 
 In **Settings → Model for technical requests**, select the model used to generate short names for new chats. **Same as chat** uses the conversation model. The selection is saved per provider and applies to WebUI and Telegram. Naming runs once in the background after the first text prompt is accepted; it does not add a message to the conversation. Manual names are preserved. If generation fails, the initial title remains.
 
-Assistant Markdown images are delivered as Telegram photos, in order with the surrounding text. Absolute local paths and `file://` images are uploaded; HTTPS images are passed to Telegram. GIF/SVG and explicitly rejected photos are sent as documents. Files must be at most 10 MiB, with up to eight images per reply. Missing or unusable images produce a notice while the remaining text is preserved. Image syntax inside code examples and mirrored user text stays literal.
+Final replies use Telegram [Rich Messages](https://core.telegram.org/bots/api#sendrichmessage). Text and images appear in order inside one post, with the thread title shown once when progress is enabled. Rich Markdown supports headings, lists, tables and code. Progress updates and mirrored prompts still use regular messages.
 
-Outgoing assistant messages are sent with Telegram `parse_mode=HTML` for formatting, with automatic plain-text fallback if HTML delivery fails.
+Absolute local paths and `file://` images are uploaded with the post. Telegram fetches HTTPS images directly. GIF and SVG files use document blocks. The bridge handles up to eight images per reply and 10 MiB per local image. Missing images get a notice. Image examples in code and user prompts stay literal.
+
+The thread picker and `/history` show one rich preview of up to 12 recent entries within a 3500-character budget. The preview shows image labels without reopening old files. Telegram receives the previous message format if a post exceeds the bridge's 32,768-character limit or Telegram explicitly rejects the format or upload. A timeout, rate limit or ambiguous server response does not trigger a second delivery.
 
 ---
 
