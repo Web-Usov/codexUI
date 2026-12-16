@@ -36,6 +36,9 @@ function setup() {
 const update = { type: 'agentMessage', id: 'a', phase: 'commentary', text: 'Checking' }
 const partial = { ...update, id: 'b', phase: 'partial_answer', text: 'First result' }
 const final = { ...update, id: 'c', phase: 'final_answer', text: 'Done' }
+const markedUpdate = '🟡 <i>Checking</i>'
+const markedPartial = '🟡 <i>First result</i>'
+const markedFinal = '🟢 <b>Итог</b>\n\nDone'
 const flush = () => new Promise(resolve => setImmediate(resolve))
 
 afterEach(() => {
@@ -72,12 +75,12 @@ it('sends only visible completed progress to mapped chats, before completion and
   item(partial)
   item(final)
   await flush()
-  expect(messages()).toEqual([[42, 'Checking'], [43, 'Checking'], [42, 'First result'], [43, 'First result']])
+  expect(messages()).toEqual([[42, markedUpdate], [43, markedUpdate], [42, markedPartial], [43, markedPartial]])
   complete([final])
   complete([final])
   item(partial)
   await flush()
-  expect(messages().slice(4)).toEqual([[42, 'Done'], [43, 'Done']])
+  expect(messages().slice(4)).toEqual([[42, markedFinal], [43, markedFinal]])
   expect(rpc).not.toHaveBeenCalled()
 })
 
@@ -91,10 +94,10 @@ it('does not let a slow or failed progress send overtake or suppress the final a
   item(update)
   complete([final])
   await flush()
-  expect(messages()).toEqual([[42, 'Checking']])
+  expect(messages()).toEqual([[42, markedUpdate]])
   release()
   await flush()
-  expect(messages().at(-1)).toEqual([42, 'Done'])
+  expect(messages().at(-1)).toEqual([42, markedFinal])
 })
 
 it('rechecks the setting and recipients before sending queued messages', async () => {
@@ -110,7 +113,7 @@ it('rechecks the setting and recipients before sending queued messages', async (
   item(update, 'one', 'next')
   bridge.connectThread('two', 42)
   await flush()
-  expect(messages().slice(1)).toEqual([[43, 'Checking']])
+  expect(messages().slice(1)).toEqual([[43, markedUpdate]])
 })
 
 it('looks up only the completed turn and never repeats commentary or a previous answer after cancellation', async () => {
@@ -126,7 +129,7 @@ it('looks up only the completed turn and never repeats commentary or a previous 
   complete([], 'missing')
   complete([], 'previous')
   await flush()
-  expect(messages()).toEqual([[42, 'Checking'], [42, 'Done']])
+  expect(messages()).toEqual([[42, markedUpdate], [42, markedFinal]])
 })
 
 it('stops a multipart progress message on remap without sending the remaining chunks to the new thread', async () => {
@@ -139,5 +142,45 @@ it('stops a multipart progress message on remap without sending the remaining ch
   item({ ...update, text: 'a'.repeat(3600) })
   complete([final])
   await flush()
-  expect(messages()).toEqual([[42, 'a'.repeat(3500)]])
+  expect(messages()).toEqual([[42, '🟡 <i>' + 'a'.repeat(3500) + '</i>']])
+})
+
+it('italicizes progress prose while preserving links and code, and leaves final Markdown intact', async () => {
+  const { bridge, item, complete, messages } = setup()
+  bridge.configureProgress(true)
+  item({ ...update, text: 'Смотрю [PR](https://example.org/1) и `a_b_c`\n```js\na < b\n```' })
+  complete([{ ...final, text: '**Готово** & проверено' }])
+  await flush()
+  expect(messages()).toEqual([
+    [42, '🟡 <i>Смотрю <a href="https://example.org/1">PR</a> и </i><code>a_b_c</code>\n<pre><code class="language-js">a &lt; b</code></pre>'],
+    [42, '🟢 <b>Итог</b>\n\n<b>Готово</b> &amp; проверено'],
+  ])
+})
+
+it('preserves both indicators if Telegram rejects HTML and needs plain text', async () => {
+  const { bridge, item, complete, send } = setup()
+  bridge.configureProgress(true)
+  send.mockImplementation(async message => Response.json({ ok: !('parse_mode' in message) }))
+  item(update)
+  complete([final])
+  await flush()
+  expect(send.mock.calls.map(([message]) => message)).toEqual([
+    { chat_id: 42, text: markedUpdate, parse_mode: 'HTML' },
+    { chat_id: 42, text: '🟡 Checking' },
+    { chat_id: 42, text: markedFinal, parse_mode: 'HTML' },
+    { chat_id: 42, text: '🟢 Итог\n\nDone' },
+  ])
+})
+
+it('marks each Telegram chunk but only adds one final heading', async () => {
+  const { bridge, item, complete, messages } = setup()
+  bridge.configureProgress(true)
+  const first = 'a'.repeat(3500)
+  item({ ...update, text: first + 'b' })
+  complete([{ ...final, text: first + 'c' }])
+  await flush()
+  expect(messages()).toEqual([
+    [42, '🟡 <i>' + first + '</i>'], [42, '🟡 <i>b</i>'],
+    [42, '🟢 <b>Итог</b>\n\n' + first], [42, '🟢 c'],
+  ])
 })

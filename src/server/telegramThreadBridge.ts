@@ -132,7 +132,18 @@ function renderMarkdownInlineToTelegramHtml(value: string): string {
   return rendered
 }
 
-function renderMarkdownToTelegramHtml(markdown: string): string {
+// Keep code outside Telegram's italic entities, including inline identifiers.
+function renderProgressText(value: string): string {
+  return value.split(/(`[^`\n]+`)/g).map((part, index) => {
+    if (index % 2 === 1) return `<code>${escapeHtml(part.slice(1, -1))}</code>`
+    if (!part.trim()) return part
+    const html = renderMarkdownInlineToTelegramHtml(part).replace(/<\/?i>/g, '')
+    return `<i>${html}</i>`
+  }).join('')
+}
+
+function renderMarkdownToTelegramHtml(markdown: string, progress = false): string {
+  const renderInline = progress ? renderProgressText : renderMarkdownInlineToTelegramHtml
   const normalized = markdown.replace(/\r\n/g, '\n')
   const fencedCodeRegex = /```([a-zA-Z0-9_-]+)?\n([\s\S]*?)```/g
   let cursor = 0
@@ -144,7 +155,7 @@ function renderMarkdownToTelegramHtml(markdown: string): string {
     const matchIndex = match.index
     const before = normalized.slice(cursor, matchIndex)
     if (before) {
-      parts.push(renderMarkdownInlineToTelegramHtml(before))
+      parts.push(renderInline(before))
     }
 
     const escapedCode = escapeHtml((code ?? '').replace(/\n+$/g, ''))
@@ -161,7 +172,7 @@ function renderMarkdownToTelegramHtml(markdown: string): string {
 
   const tail = normalized.slice(cursor)
   if (tail) {
-    parts.push(renderMarkdownInlineToTelegramHtml(tail))
+    parts.push(renderInline(tail))
   }
 
   return parts.join('')
@@ -369,7 +380,7 @@ export class TelegramThreadBridge {
   private async sendTelegramMessage(
     chatId: number,
     text: string,
-    options: { replyMarkup?: unknown; canSend?: () => boolean } = {},
+    options: { replyMarkup?: unknown; canSend?: () => boolean; kind?: 'progress' | 'final' } = {},
   ): Promise<void> {
     const chunks = splitTelegramText(text)
     if (chunks.length === 0) return
@@ -378,13 +389,17 @@ export class TelegramThreadBridge {
       if (options.canSend && !options.canSend()) return
       const chunk = chunks[index]
       const replyMarkup = index === 0 ? options.replyMarkup : undefined
-      const htmlChunk = renderMarkdownToTelegramHtml(chunk)
+      const progress = options.kind === 'progress'
+      const marker = progress ? '🟡 ' : options.kind === 'final' ? '🟢 ' : ''
+      const heading = options.kind === 'final' && index === 0
+      const htmlChunk = marker + (heading ? '<b>Итог</b>\n\n' : '') + renderMarkdownToTelegramHtml(chunk, progress)
       try {
         await this.sendMessageRequest(chatId, htmlChunk, { replyMarkup, parseMode: 'HTML' })
       } catch (error) {
         if (error instanceof Error && error.name === 'TimeoutError') throw error
         if (options.canSend && !options.canSend()) return
-        await this.sendMessageRequest(chatId, chunk, { replyMarkup })
+        const plainChunk = marker + (heading ? 'Итог\n\n' : '') + chunk
+        await this.sendMessageRequest(chatId, plainChunk, { replyMarkup })
       }
     }
   }
@@ -769,7 +784,8 @@ export class TelegramThreadBridge {
       for (const chatId of chatIds) {
         const canSend = () => enabled() && delivery.chats.has(chatId)
         try {
-          await this.sendTelegramMessage(chatId, reply, { canSend })
+          const kind = progress ? 'progress' : this.sendProgress ? 'final' : undefined
+          await this.sendTelegramMessage(chatId, reply, { canSend, kind })
         } catch {
           // A failed chat must not block other recipients or the final answer.
           this.lastError = 'Telegram message delivery failed'
