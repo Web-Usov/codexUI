@@ -77,7 +77,7 @@ export async function telegramAttachment(
     throw error
   }
   const attachments = [{ label, path, fsPath: path }]
-  const caption = message.caption?.trim() || 'Подтверди получение файла и дождись задания.'
+  const caption = message.caption?.trim() ?? ''
   const input: Record<string, unknown>[] = [{ type: 'text', text: buildTextWithAttachments(caption, attachments) }]
   if (message.photo || /\.(?:jpg|jpeg|webp|png|gif)$/i.test(label)) input.push({ type: 'localImage', path })
   return { input, attachments }

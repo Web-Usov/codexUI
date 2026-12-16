@@ -62,9 +62,16 @@ it('does not fetch files for unauthorized senders', async () => {
   expect(rpc).not.toHaveBeenCalled()
 })
 
-it.each([true, false])('stores a private attachment and treats the caption as text (photo=%s)', async photo => {
+it.each([
+  { photo: false, caption: '/newthread' },
+  { photo: true, caption: '/newthread' },
+  { photo: false, caption: undefined },
+  { photo: true, caption: undefined },
+  { photo: false, caption: '  \n ' },
+  { photo: true, caption: '  Test 42  ' },
+])('stores a private attachment with only the supplied caption (photo=$photo, caption=$caption)', async ({ photo, caption }) => {
   const message = photo ? { photo: [{ file_id: 'thumb' }, { file_id: 'full' }] } : { document: file }
-  const { rpc, getFile } = await receive({ ...message, caption: '/newthread' })
+  const { rpc, getFile } = await receive({ ...message, caption })
   expect(getFile).toHaveBeenCalledWith(selectTelegramFile(message)!.file_id)
   expect(getFile).toHaveBeenCalledWith(photo ? 'full' : 'doc')
   expect(rpc).toHaveBeenCalledTimes(1)
@@ -74,8 +81,11 @@ it.each([true, false])('stores a private attachment and treats the caption as te
     expect(method).toBe('turn/start')
     expect(params.threadId).toBe('one')
     expect(label).toBe(photo ? 'photo.jpg' : 'отчёт_1.txt')
-    expect(params.input[0].text).toContain(label + ': ' + path)
-    expect(params.input[0].text).toContain('\n\n/newthread\n')
+    expect(params.input[0]).toEqual({
+      type: 'text',
+      text: `# Files mentioned by the user:\n\n## ${label}: ${path}\n\n## My request for Codex:\n\n${caption?.trim() ?? ''}\n`,
+    })
+    expect(params.input).toHaveLength(photo ? 2 : 1)
     expect(params.input[1]).toEqual(photo ? { type: 'localImage', path } : undefined)
     expect(await readFile(path, 'utf8')).toBe('fixture file')
     expect((await stat(path)).mode & 0o777).toBe(0o600)

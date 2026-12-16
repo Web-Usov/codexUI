@@ -49,12 +49,12 @@
 
 #### Steps
 1. Map one thread. Send a uniquely named prompt from the browser, then queue another. Send a third prompt from Telegram and a fourth in the unmapped thread.
-2. Send a document and a photo with captions, a voice note, an oversized file and a voice note with an empty transcription. Repeat with an unauthorized sender.
+2. Send a document and a photo without captions. Inspect both user messages in the WebUI and compare with uploads made there without text. Repeat with captions, including `/newthread`. Send a voice note, an oversized file and a voice note with an empty transcription. Repeat with an unauthorized sender.
 3. Produce an asynchronous question during a running turn. Refresh the browser, select an option and send it. Repeat with a custom answer in Telegram, a multi-question prompt, a thread change and a cancelled turn. Try an old button after answering in the other client.
 
 #### Expected results
 - Only accepted browser prompts in the linked thread are mirrored once with a blue marker. Telegram messages do not echo. Generated attachment paths are omitted.
-- Each valid attachment reaches the selected thread with the caption. The voice note arrives as text. Failures are reported without starting a turn or exposing credentials. Unauthorized users cannot download files or submit answers.
+- Each valid attachment reaches the selected thread once. Without a caption the user request is empty. With a caption only that text appears as the request, even if it looks like a bot command. The voice note arrives as text. Failures are reported without starting a turn or exposing credentials. Unauthorized users cannot download files or submit answers.
 - Both clients can answer while work continues. Only one answer is accepted for the original turn. Old buttons cannot start a turn or affect another thread.
 
 #### Rollback/Cleanup
