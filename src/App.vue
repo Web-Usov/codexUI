@@ -514,7 +514,7 @@
                   <span>{{ t('Receive progress messages') }}</span>
                 </label>
                 <div class="sidebar-settings-field-help">
-                  {{ t('Each linked chat receives updates from its own thread before the final reply.') }}
+                  {{ t('Each linked chat receives progress updates and images Codex opens in that thread, including screenshots.') }}
                 </div>
                 <div v-if="telegramConfigError" class="sidebar-settings-telegram-error">
                   <span>{{ telegramConfigError }}</span>

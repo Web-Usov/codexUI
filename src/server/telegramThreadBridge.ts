@@ -1,6 +1,6 @@
-import { basename } from 'node:path'
+import { basename, isAbsolute } from 'node:path'
 import { escapeHtml, renderTelegramMarkdown } from './telegramMarkdown.js'
-import { cachedTelegramImage, splitTelegramReplyImages, telegramImageType, type TelegramImageCache, type TelegramReplyPart, type TelegramOutgoingImage } from './telegramOutgoingImages.js'
+import { cachedTelegramImage, loadTelegramPreview, splitTelegramReplyImages, telegramImageType, type TelegramImageCache, type TelegramReplyPart, type TelegramOutgoingImage } from './telegramOutgoingImages.js'
 import type { AsyncQuestions, AsyncRequest } from './asyncQuestions.js'
 import { richHistory, richReply, sendRichMessage, type HistoryRow } from './telegramRichMessage.js'
 import { TelegramQuestions } from './telegramQuestions.js'
@@ -173,11 +173,29 @@ function isProgressPhase(phase: unknown): boolean {
   return phase === 'commentary' || phase === 'partial_answer'
 }
 
-function visibleAgentText(item: Record<string, unknown> | null): string {
-  if (item?.type !== 'agentMessage' || typeof item.text !== 'string') return ''
+function isVisible(item: Record<string, unknown>): boolean {
   const display = asRecord(asRecord(item.moderation)?.display)
-  if (display && display.mode !== 'show') return ''
+  return !display || display.mode === 'show'
+}
+
+function visibleAgentText(item: Record<string, unknown> | null): string {
+  if (item?.type !== 'agentMessage' || typeof item.text !== 'string' || !isVisible(item)) return ''
   return item.text.trim()
+}
+
+type ThreadMessage =
+  | { kind: 'progress' | 'user'; text: string }
+  | { kind: 'preview'; path: string }
+  | { kind: 'final'; text: string; turnId: string }
+
+function progressMessage(item: Record<string, unknown>): ThreadMessage | null {
+  // WebUI renders a completed imageView as a standalone assistant image.
+  // It has neither a text phase nor Markdown to parse.
+  if (item.type === 'imageView' && isVisible(item) && typeof item.path === 'string' && isAbsolute(item.path)) {
+    return { kind: 'preview', path: item.path }
+  }
+  const text = isProgressPhase(item.phase) ? visibleAgentText(item) : ''
+  return text ? { kind: 'progress', text } : null
 }
 
 function finalReply(turn: Record<string, unknown> | null): string {
@@ -459,7 +477,7 @@ export class TelegramThreadBridge {
     const header = options.header
     const marker = MESSAGE_MARKERS[header?.progress ? 'progress' : 'final']
     const caption = header
-      ? `${marker} <b>${escapeHtml(header.title.slice(0, 500).replace(/[\uD800-\uDBFF]$/u, ''))}</b>\n${escapeHtml(alt.slice(0, 500).replace(/[\uD800-\uDBFF]$/u, ''))}`
+      ? `${marker} <b>${escapeHtml(header.title.slice(0, 500).replace(/[\uD800-\uDBFF]$/u, ''))}</b>\n${escapeHtml(alt.slice(0, 500).replace(/[\uD800-\uDBFF]$/u, ''))}`.trimEnd()
       : escapeHtml(alt.slice(0, 1000).replace(/[\uD800-\uDBFF]$/u, ''))
     const upload = async (method: 'sendPhoto' | 'sendDocument'): Promise<boolean> => {
       if (options.canSend && !options.canSend()) return false
@@ -937,37 +955,34 @@ export class TelegramThreadBridge {
     const turnId = this.extractTurnId(notification)
     if (turnId && delivery.completedTurnId === turnId) return
     const params = asRecord(notification.params)
-    let text: string
     if (progress) {
       const item = asRecord(params?.item)
-      if (!turnId || item?.delivery === 'async' || !isProgressPhase(item?.phase) || typeof item?.id !== 'string' || !item.id) return
-      text = visibleAgentText(item)
-      if (!text) return
+      if (!turnId || item?.delivery === 'async' || typeof item?.id !== 'string' || !item.id) return
+      const message = progressMessage(item)
+      if (!message) return
       if (delivery.progressTurnId !== turnId) {
         delivery.progressTurnId = turnId
         delivery.progressIds.clear()
       }
       if (delivery.progressIds.has(item.id)) return
       delivery.progressIds.add(item.id)
+      this.enqueueDelivery(threadId, delivery, message)
     } else {
       delivery.completedTurnId = turnId
       delivery.progressIds.clear()
-      text = finalReply(asRecord(params?.turn))
+      this.enqueueDelivery(threadId, delivery, { kind: 'final', text: finalReply(asRecord(params?.turn)), turnId })
     }
-
-    this.enqueueDelivery(threadId, delivery, progress ? 'progress' : 'final', text, turnId)
   }
 
   forwardWebMessage(threadId: string, text: string): void {
     const delivery = this.deliveryByThreadId.get(threadId)
     if (!this.active || !delivery || !text.trim()) return
-    this.enqueueDelivery(threadId, delivery, 'user', text.trim())
+    this.enqueueDelivery(threadId, delivery, { kind: 'user', text: text.trim() })
   }
 
-  private enqueueDelivery(
-    threadId: string, delivery: ThreadDelivery, kind: 'progress' | 'final' | 'user', text: string, turnId = '',
-  ): void {
-    const progress = kind === 'progress'
+  private enqueueDelivery(threadId: string, delivery: ThreadDelivery, message: ThreadMessage): void {
+    const { kind } = message
+    const progress = kind === 'progress' || kind === 'preview'
     const user = kind === 'user'
     // Snapshot recipients at event time. Serialize complete messages (including
     // chunks) so a slow progress send cannot arrive after the final answer.
@@ -975,11 +990,15 @@ export class TelegramThreadBridge {
     const token = this.token
     const enabled = () => this.active && this.token === token && (!progress || this.sendProgress)
     delivery.pending = delivery.pending.then(async () => {
-      if (!enabled()) return
-      const reply = text || await this.readAssistantReply(threadId, turnId)
-      if (!reply) {
-        if (!progress) delivery.title = undefined
-        return
+      const hasRecipient = () => enabled() && chatIds.some(id => delivery.chats.has(id))
+      if (!hasRecipient()) return
+      let reply = kind === 'preview' ? '' : message.text
+      if (kind === 'final' && !reply) {
+        reply = await this.readAssistantReply(threadId, message.turnId)
+        if (!reply) {
+          delivery.title = undefined
+          return
+        }
       }
       // Share a single lookup across recipients and chunks, then refresh next turn.
       if ((user || this.sendProgress) && !delivery.title) {
@@ -988,11 +1007,12 @@ export class TelegramThreadBridge {
       }
       const header = (user || this.sendProgress) && delivery.title ? { title: delivery.title, progress, user } : undefined
       if (kind === 'final') delivery.title = undefined
-      const parts = user ? [] : splitTelegramReplyImages(reply)
+      if (!hasRecipient()) return
+      const preview = kind === 'preview' ? await loadTelegramPreview(message.path) : null
+      if (kind === 'preview' && !preview) reply = '[Image unavailable]'
+      const parts = user || kind === 'preview' ? [] : splitTelegramReplyImages(reply)
       const cache: TelegramImageCache = new Map()
       const media = parts.some(part => part.type === 'image') ? { parts, cache } : undefined
-      const hasRecipient = () => enabled() && chatIds.some(id => delivery.chats.has(id))
-      if (!hasRecipient()) return
       const post = kind === 'final' ? await richReply(
         parts, header ? `${MESSAGE_MARKERS.final} <b>${escapeHtml(header.title)}</b>` : '', cache, hasRecipient,
       ) : null
@@ -1000,6 +1020,10 @@ export class TelegramThreadBridge {
         const canSend = () => enabled() && delivery.chats.has(chatId)
         if (!canSend()) continue
         try {
+          if (preview) {
+            await this.sendImageRequest(chatId, preview, '', { header, canSend })
+            continue
+          }
           if (post && await sendRichMessage(this.apiUrl('sendRichMessage'), chatId, post)) continue
           await this.sendTelegramMessage(chatId, reply, { canSend, header, media })
         } catch {
