@@ -2,8 +2,9 @@ import { basename } from 'node:path'
 import { escapeHtml, renderTelegramMarkdown } from './telegramMarkdown.js'
 import { cachedTelegramImage, splitTelegramReplyImages, telegramImageType, type TelegramImageCache, type TelegramReplyPart, type TelegramOutgoingImage } from './telegramOutgoingImages.js'
 import type { AsyncQuestions, AsyncRequest } from './asyncQuestions.js'
+import type { ButtonReceipt } from './telegramQuestions.js'
 import { richHistory, richReply, sendRichMessage, type HistoryRow } from './telegramRichMessage.js'
-import { TelegramQuestions, type ButtonReceipt } from './telegramQuestions.js'
+import { TelegramQuestions } from './telegramQuestions.js'
 import { TelegramThreadChoices, type TelegramPrompt } from './telegramThreadChoice.js'
 
 import {
