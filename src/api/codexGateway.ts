@@ -1270,7 +1270,14 @@ export async function runThreadAutomationNow(threadId: string, automationId: str
 }
 
 export function subscribeCodexNotifications(onNotification: (value: RpcNotification) => void): () => void {
-  return subscribeRpcNotifications(onNotification)
+  return subscribeRpcNotifications(notification => {
+    // A project may have been created by another client before thread/start.
+    if (notification.method === 'thread/started') {
+      const cwd = (notification.params as { thread?: { cwd?: string } } | null)?.thread?.cwd
+      if (cwd && !cachedWorkspaceRootsState?.order.includes(cwd)) invalidateWorkspaceRootsStateCache()
+    }
+    onNotification(notification)
+  })
 }
 
 export type { RpcNotification }
@@ -2575,14 +2582,15 @@ export async function getWorkspaceRootsState(): Promise<WorkspaceRootsState> {
     return cloneWorkspaceRootsState(cachedWorkspaceRootsState)
   }
   if (!workspaceRootsStatePromise) {
-    workspaceRootsStatePromise = fetchWorkspaceRootsState()
+    const pending = fetchWorkspaceRootsState()
       .then((state) => {
-        cachedWorkspaceRootsState = state
+        if (workspaceRootsStatePromise === pending) cachedWorkspaceRootsState = state
         return state
       })
       .finally(() => {
-        workspaceRootsStatePromise = null
+        if (workspaceRootsStatePromise === pending) workspaceRootsStatePromise = null
       })
+    workspaceRootsStatePromise = pending
   }
   return cloneWorkspaceRootsState(await workspaceRootsStatePromise)
 }
@@ -2611,6 +2619,7 @@ function cloneWorkspaceRootsState(state: WorkspaceRootsState): WorkspaceRootsSta
 }
 
 function invalidateWorkspaceRootsStateCache(): void {
+  workspaceRootsStatePromise = null
   cachedWorkspaceRootsState = null
 }
 
@@ -3043,12 +3052,12 @@ export async function setWorkspaceRootsState(nextState: WorkspaceRootsState): Pr
   cachedWorkspaceRootsState = cloneWorkspaceRootsState(nextState)
 }
 
-export async function openProjectRoot(path: string, options?: { createIfMissing?: boolean; label?: string }): Promise<string> {
+export async function openProjectRoot(path: string, options?: { createIfMissing?: boolean; label?: string; newFolderName?: string }): Promise<string> {
   const response = await fetch('/codex-api/project-root', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      path,
+      ...(options?.newFolderName !== undefined ? { parent: path, newFolderName: options.newFolderName } : { path }),
       createIfMissing: options?.createIfMissing === true,
       label: options?.label ?? '',
     }),

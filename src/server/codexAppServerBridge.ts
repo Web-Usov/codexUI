@@ -23,6 +23,7 @@ import { handleSkillsRoutes } from './skillsRoutes.js'
 import { buildTextWithAttachments } from './turnAttachments.js'
 import { AsyncQuestions } from './asyncQuestions.js'
 import { TelegramThreadBridge } from './telegramThreadBridge.js'
+import { WorkspaceProjects } from './workspaceProjects.js'
 import {
   getRandomFreeKey,
   getFreeKeyCount,
@@ -5534,18 +5535,21 @@ export async function canonicalizeThreadListResponseForRead(
   }
 }
 
-async function readWorkspaceRootsState(): Promise<WorkspaceRootsState> {
-  const statePath = getCodexGlobalStatePath()
-  let payload: Record<string, unknown> = {}
-
+async function readWorkspacePayload(): Promise<Record<string, unknown>> {
   try {
-    const raw = await readFile(statePath, 'utf8')
-    const parsed = JSON.parse(raw) as unknown
-    payload = asRecord(parsed) ?? {}
-  } catch {
-    payload = {}
+    const payload = asRecord(JSON.parse(await readFile(getCodexGlobalStatePath(), 'utf8')))
+    if (!payload) throw new Error('Invalid workspace state')
+    return payload
+  } catch (error) {
+    // An unreadable state is not an empty project list. Never replace it with
+    // inferred roots or erase other preferences while registering a project.
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {}
+    throw error
   }
+}
 
+async function readWorkspaceRootsState(): Promise<WorkspaceRootsState> {
+  const payload = await readWorkspacePayload()
   return await canonicalizeWorkspaceRootsState({
     order: normalizeStringArray(payload['electron-saved-workspace-roots']),
     labels: normalizeStringRecord(payload['electron-workspace-root-labels']),
@@ -5558,13 +5562,7 @@ async function readWorkspaceRootsState(): Promise<WorkspaceRootsState> {
 export async function writeWorkspaceRootsState(nextState: WorkspaceRootsState): Promise<void> {
   const state = await canonicalizeWorkspaceRootsState(nextState)
   const statePath = getCodexGlobalStatePath()
-  let payload: Record<string, unknown> = {}
-  try {
-    const raw = await readFile(statePath, 'utf8')
-    payload = asRecord(JSON.parse(raw)) ?? {}
-  } catch {
-    payload = {}
-  }
+  const payload = await readWorkspacePayload()
 
   payload['electron-saved-workspace-roots'] = normalizeStringArray(state.order)
   payload['electron-workspace-root-labels'] = normalizeStringRecord(state.labels)
@@ -5598,18 +5596,19 @@ async function updateWorkspaceRootsState(
   })
 }
 
-async function persistWorkspaceRoot(workspaceRoot: string, label = ''): Promise<void> {
+async function persistWorkspaceRoot(workspaceRoot: string, label = '', discovered: string[] = []): Promise<void> {
   const normalizedRoot = workspaceRoot.trim()
   if (!normalizedRoot) return
 
   await updateWorkspaceRootsState((existingState) => {
+    const previous = existingState.order.length || existingState.remoteProjects.length ? [] : discovered
     const nextLabels = { ...existingState.labels }
     const trimmedLabel = label.trim()
     if (trimmedLabel.length > 0) {
       nextLabels[normalizedRoot] = trimmedLabel
     }
     return {
-      order: prependUniqueString(normalizedRoot, existingState.order),
+      order: prependUniqueString(normalizedRoot, [...existingState.order, ...previous]),
       labels: nextLabels,
       active: prependUniqueString(normalizedRoot, existingState.active),
       projectOrder: prependUniqueString(normalizedRoot, existingState.projectOrder),
@@ -6947,6 +6946,7 @@ type SharedBridgeState = {
   terminalManager: ThreadTerminalManager
   methodCatalog: MethodCatalog
   telegramBridge: TelegramThreadBridge
+  projects: WorkspaceProjects
   backendQueueProcessor: BackendQueueProcessor
 }
 
@@ -6974,8 +6974,17 @@ export function mirrorWebTurn(bridge: Pick<TelegramThreadBridge, 'forwardWebMess
   if (prompt) bridge.forwardWebMessage(request.threadId, prompt)
 }
 
+function workspaceProjects(appServer: RpcExecutor): WorkspaceProjects {
+  return new WorkspaceProjects(
+    readWorkspaceRootsState,
+    (path, previous) => persistWorkspaceRoot(path, '', previous),
+    (method, params) => callRpcWithArchiveRecovery(appServer, method, params),
+  )
+}
+
 export function createTelegramThreadBridge(
   appServer: Pick<AppServerProcess, 'rpc' | 'onNotification'> & Partial<Pick<AppServerProcess, 'asyncQuestions'>>,
+  projects = workspaceProjects(appServer),
 ): TelegramThreadBridge {
   return new TelegramThreadBridge({
     // Reading history does not load a saved thread into a restarted app-server.
@@ -6985,6 +6994,7 @@ export function createTelegramThreadBridge(
       : appServer.rpc(method, params),
     onNotification: listener => appServer.onNotification(listener),
   }, {
+    projects,
     asyncQuestions: appServer.asyncQuestions,
     transcribeVoice: transcribeTelegramVoice,
     readThreadTitle: async (threadId) => {
@@ -7018,7 +7028,8 @@ function getSharedBridgeState(): SharedBridgeState {
 
   const appServer = new AppServerProcess()
   const terminalManager = new ThreadTerminalManager()
-  const telegramBridge = createTelegramThreadBridge(appServer)
+  const projects = workspaceProjects(appServer)
+  const telegramBridge = createTelegramThreadBridge(appServer, projects)
   const backendQueueProcessor = new BackendQueueProcessor(appServer, telegramBridge)
   const created: SharedBridgeState = {
     version: SHARED_BRIDGE_VERSION,
@@ -7026,6 +7037,7 @@ function getSharedBridgeState(): SharedBridgeState {
     terminalManager,
     methodCatalog: new MethodCatalog(),
     backendQueueProcessor,
+    projects,
     telegramBridge,
   }
   globalScope[SHARED_BRIDGE_KEY] = created
@@ -7109,7 +7121,7 @@ async function buildThreadSearchIndex(appServer: AppServerProcess): Promise<Thre
 }
 
 export function createCodexBridgeMiddleware(): CodexBridgeMiddleware {
-  const { appServer, terminalManager, methodCatalog, telegramBridge, backendQueueProcessor } = getSharedBridgeState()
+  const { appServer, terminalManager, methodCatalog, projects, telegramBridge, backendQueueProcessor } = getSharedBridgeState()
   let threadSearchIndex: ThreadSearchIndex | null = null
   let threadSearchIndexPromise: Promise<ThreadSearchIndex> | null = null
 
@@ -8805,6 +8817,19 @@ export function createCodexBridgeMiddleware(): CodexBridgeMiddleware {
 
       if (req.method === 'POST' && url.pathname === '/codex-api/project-root') {
         const payload = asRecord(await readJsonBody(req))
+        if (typeof payload?.newFolderName === 'string') {
+          try {
+            const parent = typeof payload.parent === 'string' ? payload.parent : ''
+            const path = await projects.open({ kind: 'create', parent, name: payload.newFolderName })
+            setJson(res, 200, { data: { path } })
+          } catch (error) {
+            const exists = (error as NodeJS.ErrnoException).code === 'EEXIST'
+            setJson(res, exists ? 409 : 400, { error: exists
+              ? 'Folder already exists. Open the existing folder or choose another name.'
+              : getErrorMessage(error, 'Failed to create project') })
+          }
+          return
+        }
         const rawPath = typeof payload?.path === 'string' ? payload.path.trim() : ''
         const createIfMissing = payload?.createIfMissing === true
         const label = typeof payload?.label === 'string' ? payload.label : ''
