@@ -1,5 +1,5 @@
-import { expect, it, vi } from 'vitest'
-import { codexVoiceReply, parseSpeech, sameSpeech, speechInput, voiceOgg } from './codexVoice'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { codexVoiceReply, parseSpeech, prepareSpruce, sameSpeech, speechInput, voiceOgg } from './codexVoice'
 import { technicalText } from './technicalTasks'
 
 it('strips code, media and links, preserving the result and question at the end', () => {
@@ -62,4 +62,62 @@ it('checks the actual transcript against the requested note without punctuation 
   expect(sameSpeech('Ещё не готово!', 'Еще не готово.')).toBe(true)
   expect(sameSpeech('Ещё не готово!', 'Готово!')).toBe(false)
   expect(sameSpeech('All checks passed. Wait for rollout.', 'All checks passed.')).toBe(false)
+})
+
+it('does not change account settings or generate speech with another selected voice', async () => {
+  const rpc = vi.fn().mockResolvedValueOnce({ account: { type: 'chatgpt' } }).mockResolvedValueOnce({ selected: 'juniper' })
+  const worker = { rpc, dispose: vi.fn(), onNotification: vi.fn() }
+  await expect(codexVoiceReply('hello', new AbortController().signal, () => worker, '/tmp/unused')).rejects.toThrow('Spruce')
+  expect(rpc.mock.calls.map(([method]) => method)).toEqual(['account/read', 'account/voiceSettings/read'])
+  expect(worker.dispose).toHaveBeenCalledOnce()
+})
+
+describe('fixed Telegram voice', () => {
+  afterEach(() => vi.useRealTimers())
+
+  function setup() {
+    vi.useFakeTimers()
+    const send = vi.fn()
+    const ready = vi.fn()
+    const fail = vi.fn()
+    const gate = prepareSpruce(send, ready, fail)
+    const event = (type: string, id: string, voice?: string) =>
+      gate.onMessage(JSON.stringify({ type, session: { id, audio: { output: { voice } } } }))
+    return { send, ready, fail, event, ...gate }
+  }
+
+  it('requests the same voice on independent calls and speaks once after each acknowledgement', () => {
+    for (const id of ['call-a', 'call-b', 'call-c']) {
+      const s = setup()
+      s.onMessage('non-JSON')
+      s.event('session.started', id)
+      s.event('session.started', id)
+      expect(s.send).toHaveBeenCalledOnce()
+      expect(JSON.parse(s.send.mock.calls[0][0])).toEqual({ type: 'session.update', session: { audio: { output: { voice: 'orbit' } } } })
+      vi.advanceTimersByTime(3000)
+      expect(s.ready).not.toHaveBeenCalled()
+      // The v3 acknowledgement contains only session metadata.
+      s.onMessage(Buffer.from(JSON.stringify({ type: 'session.updated', session: { id } })))
+      s.event('session.updated', id, 'orbit')
+      vi.runAllTimers()
+      expect(s.ready).toHaveBeenCalledOnce()
+      expect(s.fail).not.toHaveBeenCalled()
+      s.close()
+    }
+  })
+
+  it.each(['error', 'timeout', 'mismatch', 'different speaker', 'cancel', 'restart'])('skips audio on %s', reason => {
+    const s = setup()
+    s.event('session.started', 'call')
+    if (reason === 'error') s.event('error', 'call')
+    if (reason === 'timeout') vi.advanceTimersByTime(5001)
+    if (reason === 'mismatch') s.event('session.updated', 'wrong')
+    if (reason === 'different speaker') s.event('session.updated', 'call', 'juniper')
+    if (reason === 'restart') s.event('session.started', 'new')
+    s.event('session.updated', 'call')
+    if (reason === 'cancel') s.close()
+    vi.runAllTimers()
+    expect(s.ready).not.toHaveBeenCalled()
+    expect(s.fail).toHaveBeenCalledTimes(reason === 'cancel' ? 0 : 1)
+  })
 })

@@ -154,15 +154,17 @@ Stop the isolated processes and discard only the test home and test folders. Rev
 ### Feature: optional spoken summaries of final replies
 
 #### Prerequisites
-Use a test bot, two trusted test chats, Node.js 22 or later with optional dependencies, and a ChatGPT account with Codex Realtime v3 and WebRTC access. Use harmless example text and an isolated project. Each spoken summary uses the Codex technical model and a realtime session.
+Use a test bot, two trusted test chats, Node.js 22 or later with optional dependencies, and a ChatGPT account with Codex Realtime v3 and WebRTC access. Use harmless example text and an isolated project. Each spoken summary uses the Codex technical model and a realtime session. Use a test account with Spruce selected for the positive case.
 
 #### Actions
 1. Open a legacy Telegram configuration. Check that **Receive voice replies** is off. Send a prompt. Enable voice only, save, reload, and confirm the independent progress setting and allowed users are unchanged.
 2. Link both chats to one thread. Ask for a Russian status report containing code, a link, an image, a pending check and a question. Test the normal rich reply and a simulated rejected rich post falling back to multiple text messages. Repeat in English.
 3. Enable progress, ask for a progress update and an interactive question. Use the buttons and request history. During audio generation send another prompt, then switch one chat to a different thread. Try disabling voice during a recording.
 4. Simulate a closed realtime session, silence, a truncated transcript and an ambiguous voice upload timeout. Replay a completed turn notification.
+5. Request three different replies across two threads and reconnect between replies. Inspect the test WebRTC channel. Simulate a different selected voice, a rejected update, an acknowledgement for a different session and no acknowledgement. Keep the real account preferences unchanged.
 
 #### Expected results
+- Every new call requests Spruce (`orbit`) and waits for the matching `session.updated` before `appendSpeech`. Compare the speaker across all three notes. For each negative case the text remains available, no voice note is sent and no account settings are written.
 - With voice enabled, confirmed final posts arrive immediately. Each linked chat receives a single playable Ogg Opus voice reply to its own post or final part, with no second alert sound. The summary preserves outstanding work and questions without reciting code or URLs. The original conversation contains no new summary prompts, answers or extra threads.
 - Progress, button receipts, user prompts and history do not spawn voice replies. Changing a binding or disabling the setting prevents stale delivery. Voice failures never resend the text or block the next prompt.
 - Check the setting on light and dark themes at 375×812, 768×1024 and desktop widths. The explanation and save button remain reachable.
