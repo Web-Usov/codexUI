@@ -4,6 +4,7 @@ import { cachedTelegramImage, loadTelegramPreview, splitTelegramReplyImages, tel
 import type { AsyncQuestions, AsyncRequest } from './asyncQuestions.js'
 import type { ButtonReceipt } from './telegramQuestions.js'
 import { richHistory, richReply, sendRichMessage, type HistoryRow } from './telegramRichMessage.js'
+import { TelegramVoice, type VoiceReply } from './telegramVoice.js'
 import { TelegramQuestions } from './telegramQuestions.js'
 import { TelegramThreadChoices, type TelegramPrompt, type TelegramDestination } from './telegramThreadChoice.js'
 import type { WorkspaceProjects } from './workspaceProjects.js'
@@ -50,6 +51,7 @@ type AppServerLike = {
 type TelegramThreadBridgeOptions = {
   projects?: WorkspaceProjects
   asyncQuestions?: Pick<AsyncQuestions, 'answer' | 'list'>
+  voiceReply?: VoiceReply
   transcribeVoice?: (data: Buffer, mime?: string) => Promise<string>
   readThreadTitle?: (threadId: string) => Promise<string>
   onChatSeen?: (chatId: number) => void
@@ -66,6 +68,7 @@ export type TelegramBridgeStatus = {
 }
 
 type TelegramMessageOptions = {
+  sent?: (message: unknown) => void
   replyMarkup?: unknown
   canSend?: () => boolean
   header?: { title: string; progress: boolean; user?: boolean }
@@ -187,7 +190,7 @@ function visibleAgentText(item: Record<string, unknown> | null): string {
 type ThreadMessage =
   | { kind: 'progress' | 'user'; text: string }
   | { kind: 'preview'; path: string }
-  | { kind: 'final'; text: string; turnId: string }
+  | { kind: 'final'; text: string; turnId: string; voice?: TelegramVoice }
 
 function progressMessage(item: Record<string, unknown>): ThreadMessage | null {
   // WebUI renders a completed imageView as a standalone assistant image.
@@ -234,6 +237,10 @@ export class TelegramThreadBridge {
   private readonly choices: TelegramThreadChoices
   private readonly deliveryByThreadId = new Map<string, ThreadDelivery>()
   private sendProgress = false
+  private readonly voiceReply?: VoiceReply
+  private voice?: TelegramVoice
+  private voiceError = ''
+  private readonly bindings = new Map<number, symbol>()
   private active = false
   private pollingTask: Promise<void> | null = null
   private nextUpdateOffset = 0
@@ -262,6 +269,7 @@ export class TelegramThreadBridge {
     this.onChatSeen = options.onChatSeen
     this.readThreadTitle = options.readThreadTitle
     this.transcribeVoice = options.transcribeVoice
+    this.voiceReply = options.voiceReply
     const pending = options.asyncQuestions
     if (pending) {
       this.pendingQuestions = () => pending.list()
@@ -292,6 +300,7 @@ export class TelegramThreadBridge {
   }
 
   stop(): void {
+    this.voice?.cancel()
     this.choices.clear()
     this.questions?.close()
     this.active = false
@@ -350,6 +359,8 @@ export class TelegramThreadBridge {
     if (this.token && this.token !== normalizedToken) {
       this.choices.clear()
       this.questions?.close()
+      this.voice?.cancel()
+      this.bindings.clear()
       this.deliveryByThreadId.clear()
       this.threadIdByChatId.clear()
       this.nextUpdateOffset = 0
@@ -366,7 +377,7 @@ export class TelegramThreadBridge {
       mappedThreads: this.deliveryByThreadId.size,
       allowedUsers: this.allowedUserIds.size,
       allowAllUsers: this.allowAllUsers,
-      lastError: this.lastError,
+      lastError: this.lastError || this.voiceError,
     }
   }
 
@@ -391,12 +402,27 @@ export class TelegramThreadBridge {
     }
   }
 
+  configureVoice(enabled: boolean): void {
+    this.voiceError = ''
+    if (!enabled) {
+      this.voice?.cancel()
+      this.voice = undefined
+    } else if (this.voiceReply && !this.voice) {
+      this.voice = new TelegramVoice(this.voiceReply, () => this.apiUrl('sendVoice'), success => {
+        this.voiceError = success ? '' : 'Voice reply unavailable'
+      })
+    }
+  }
+
   configureProgress(enabled: boolean): void {
     this.sendProgress = enabled
   }
 
   configureAllowedUserIds(allowedUserIds: unknown): void {
     const normalized = normalizeTelegramAllowlist(allowedUserIds)
+    if (this.allowAllUsers !== normalized.allowAllUsers || [...this.allowedUserIds].some(id => !normalized.allowedUserIds.includes(id))) {
+      this.voice?.cancel()
+    }
     this.allowAllUsers = normalized.allowAllUsers
     this.allowedUserIds = new Set(normalized.allowedUserIds)
     this.choices.clear(id => this.isAllowedSender(id))
@@ -465,20 +491,20 @@ export class TelegramThreadBridge {
         const prefix = header ? `${marker} ${title}\n` : ''
         if (header?.user) return prefix + (plain ? chunk : escapeHtml(chunk))
         return prefix + renderTelegramMarkdown(chunk, { progress: header?.progress, plain })
-      }, replyMarkup, options.canSend)
+      }, replyMarkup, options.canSend, options.sent)
     }
   }
 
   private async sendFormattedMessage(
-    chatId: number, render: (plain: boolean) => string, replyMarkup?: unknown, canSend?: () => boolean,
+    chatId: number, render: (plain: boolean) => string, replyMarkup?: unknown, canSend?: () => boolean, sent?: (message: unknown) => void,
   ): Promise<void> {
     const html = render(false)
     try {
-      await this.sendMessageRequest(chatId, html, { replyMarkup, parseMode: 'HTML' })
+      await this.sendMessageRequest(chatId, html, { replyMarkup, parseMode: 'HTML', sent })
     } catch (error) {
       if (error instanceof Error && error.name === 'TimeoutError') throw error
       if (canSend && !canSend()) return
-      await this.sendMessageRequest(chatId, render(true), { replyMarkup })
+      await this.sendMessageRequest(chatId, render(true), { replyMarkup, sent })
     }
   }
 
@@ -503,7 +529,10 @@ export class TelegramThreadBridge {
       }
       const response = await fetch(this.apiUrl(method), { method: 'POST', headers, body, redirect: 'error', signal: AbortSignal.timeout(15_000) })
       const parsed = asRecord(await response.json())
-      if (response.ok && parsed?.ok === true) return true
+      if (response.ok && parsed?.ok === true) {
+        options.sent?.(parsed.result)
+        return true
+      }
       // Only a definite API rejection permits a document fallback. Network errors
       // and timeouts are ambiguous; never upload the same image again after them.
       if (method === 'sendPhoto' && image.kind === 'file' && parsed?.ok === false
@@ -516,7 +545,7 @@ export class TelegramThreadBridge {
   private async sendMessageRequest(
     chatId: number,
     text: string,
-    options: { replyMarkup?: unknown; parseMode?: 'HTML' } = {},
+    options: { replyMarkup?: unknown; parseMode?: 'HTML'; sent?: (message: unknown) => void } = {},
   ): Promise<void> {
     const payload: Record<string, unknown> = { chat_id: chatId, text }
     if (options.replyMarkup) {
@@ -525,7 +554,8 @@ export class TelegramThreadBridge {
     if (options.parseMode) {
       payload.parse_mode = options.parseMode
     }
-    await this.callTelegramApi('sendMessage', payload)
+    const response = await this.callTelegramApi('sendMessage', payload)
+    options.sent?.(response.result)
   }
 
   private async syncBotCommands(): Promise<void> {
@@ -884,6 +914,7 @@ export class TelegramThreadBridge {
       previous?.chats.delete(chatId)
       if (!previous?.chats.size) this.deliveryByThreadId.delete(previousThreadId)
     }
+    if (previousThreadId !== threadId) this.bindings.set(chatId, Symbol())
     this.threadIdByChatId.set(chatId, threadId)
     const delivery = this.deliveryByThreadId.get(threadId) ?? {
       chats: new Set<number>(),
@@ -999,7 +1030,9 @@ export class TelegramThreadBridge {
     } else {
       delivery.completedTurnId = turnId
       delivery.progressIds.clear()
-      this.enqueueDelivery(threadId, delivery, { kind: 'final', text: finalReply(asRecord(params?.turn)), turnId })
+      const turn = asRecord(params?.turn)
+      const voice = turnId && !turn?.error && (!turn?.status || turn.status === 'completed') ? this.voice : undefined
+      this.enqueueDelivery(threadId, delivery, { kind: 'final', text: finalReply(turn), turnId, voice })
     }
   }
 
@@ -1015,11 +1048,11 @@ export class TelegramThreadBridge {
     const user = kind === 'user'
     // Snapshot recipients at event time. Serialize complete messages (including
     // chunks) so a slow progress send cannot arrive after the final answer.
-    const chatIds = [...delivery.chats]
+    const chatIds = [...delivery.chats].map(id => ({ id, binding: this.bindings.get(id) }))
     const token = this.token
     const enabled = () => this.active && this.token === token && (!progress || this.sendProgress)
     delivery.pending = delivery.pending.then(async () => {
-      const hasRecipient = () => enabled() && chatIds.some(id => delivery.chats.has(id))
+      const hasRecipient = () => enabled() && chatIds.some(({ id }) => delivery.chats.has(id))
       if (!hasRecipient()) return
       let reply = kind === 'preview' ? '' : message.text
       if (kind === 'final' && !reply) {
@@ -1045,20 +1078,31 @@ export class TelegramThreadBridge {
       const post = kind === 'final' ? await richReply(
         parts, header ? `${MESSAGE_MARKERS.final} <b>${escapeHtml(header.title)}</b>` : '', cache, hasRecipient,
       ) : null
-      for (const chatId of chatIds) {
-        const canSend = () => enabled() && delivery.chats.has(chatId)
+      const recipients = []
+      for (const { id: chatId, binding } of chatIds) {
+        const canSend = () => enabled() && delivery.chats.has(chatId) && this.bindings.get(chatId) === binding
         if (!canSend()) continue
         try {
           if (preview) {
             await this.sendImageRequest(chatId, preview, '', { header, canSend })
             continue
           }
-          if (post && await sendRichMessage(this.apiUrl('sendRichMessage'), chatId, post)) continue
-          await this.sendTelegramMessage(chatId, reply, { canSend, header, media })
+          let replyTo = 0
+          const sent = (result: unknown) => {
+            const id = asRecord(result)?.message_id
+            if (typeof id === 'number' && id > 0) replyTo = id
+          }
+          if (!post || !await sendRichMessage(this.apiUrl('sendRichMessage'), chatId, post, sent)) {
+            await this.sendTelegramMessage(chatId, reply, { canSend, header, media, sent })
+          }
+          if (replyTo) recipients.push({ chatId, replyTo, current: canSend })
         } catch {
           // A failed chat must not block other recipients or the final answer.
           this.lastError = 'Telegram message delivery failed'
         }
+      }
+      if (kind === 'final' && message.voice && this.voice === message.voice && hasRecipient()) {
+        message.voice.enqueue(JSON.stringify([threadId, message.turnId]), reply, recipients)
       }
     }).catch(() => {
       this.lastError = 'Failed to read the completed reply'

@@ -68,7 +68,7 @@ export async function richReply(
 
 // A false result authorizes the legacy path. A timeout, malformed response,
 // rate limit or server error is never grounds to resend a possibly delivered post.
-export async function sendRichMessage(url: string, chatId: number, post: RichPost): Promise<boolean> {
+export async function sendRichMessage(url: string, chatId: number, post: RichPost, sent?: (message: unknown) => void): Promise<boolean> {
   let body: string | FormData
   let headers: Record<string, string> | undefined
   if (post.files?.length) {
@@ -83,7 +83,10 @@ export async function sendRichMessage(url: string, chatId: number, post: RichPos
   const response = await fetch(url, { method: 'POST', headers, body, redirect: 'error', signal: AbortSignal.timeout(30_000) })
   const result: unknown = await response.json()
   if (result && typeof result === 'object' && 'ok' in result) {
-    if (response.ok && result.ok === true) return true
+    if (response.ok && result.ok === true) {
+      if ('result' in result) sent?.(result.result)
+      return true
+    }
     const code = response.ok && 'error_code' in result ? result.error_code : response.status
     if (result.ok === false && (code === 400 || code === 404 || code === 413)) return false
   }

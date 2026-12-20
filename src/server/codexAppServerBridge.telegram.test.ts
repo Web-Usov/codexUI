@@ -18,24 +18,26 @@ it('loads legacy Telegram settings as final-only and persists explicit progress 
   vi.spyOn(TelegramThreadBridge.prototype, 'configureToken').mockImplementation(() => {})
   vi.spyOn(TelegramThreadBridge.prototype, 'start').mockImplementation(() => {})
   const progress = vi.spyOn(TelegramThreadBridge.prototype, 'configureProgress')
+  const voice = vi.spyOn(TelegramThreadBridge.prototype, 'configureVoice')
   const bridge = createCodexBridgeMiddleware()
   const server = createServer((req, res) => void bridge(req, res, () => res.end()))
   try {
     server.listen(0, '127.0.0.1')
     await once(server, 'listening')
     const url = 'http://127.0.0.1:' + (server.address() as AddressInfo).port + '/codex-api/telegram/'
-    const read = async () => (await (await fetch(url + 'config')).json()).data
-    expect((await read()).sendProgress).toBe(false)
+    const read = async () => (await (await fetch(url + 'config')).json() as { data: Record<string, unknown> }).data
+    expect(await read()).toEqual({ ...config, sendProgress: false, sendVoice: false })
     await vi.waitFor(() => expect(progress).toHaveBeenCalledWith(false))
-    for (const value of [true, false, 'true']) {
+    for (const [value, sendVoice] of [[true, false], [false, true], [true, true], ['true', 'true']]) {
       const result = await fetch(url + 'configure-bot', {
         method: 'POST',
-        body: JSON.stringify({ ...config, sendProgress: value }),
+        body: JSON.stringify({ ...config, sendProgress: value, sendVoice }),
       })
       expect(result.ok).toBe(true)
-      const expected = { ...config, sendProgress: value === true }
+      const expected = { ...config, sendProgress: value === true, sendVoice: sendVoice === true }
       expect(await read()).toEqual(expected)
       expect(progress).toHaveBeenLastCalledWith(expected.sendProgress)
+      expect(voice).toHaveBeenLastCalledWith(expected.sendVoice)
       expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ ...expected, chatIds: [77] })
     }
   } finally {
