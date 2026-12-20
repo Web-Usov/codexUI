@@ -12,6 +12,8 @@ function setup(readThreadTitle: (threadId: string) => Promise<string> = async ()
   let notify!: (value: Notification) => void
   let receive!: (updates: unknown[]) => void
   const rpc = vi.fn().mockResolvedValue({ thread: { turns: [] } })
+  const voiceReply = vi.fn(async (_text: string, _signal: AbortSignal): Promise<Buffer | null> => Buffer.from('OggS'))
+  const sendVoice = vi.fn(async (_data: FormData) => Response.json({ ok: true }))
   const send = vi.fn(async (_message: Message) => Response.json({ ok: true }))
   // Exercise the existing fallback cases against a Bot API without rich messages.
   const rich = vi.fn(async (_body: string | FormData) => Response.json({ ok: false, error_code: 404 }, { status: 404 }))
@@ -22,6 +24,7 @@ function setup(readThreadTitle: (threadId: string) => Promise<string> = async ()
     if (url.endsWith('/getUpdates')) return new Promise<Response>(resolve => {
       receive = updates => resolve(Response.json({ ok: true, result: updates }))
     })
+    if (url.endsWith('/sendVoice')) return sendVoice(init.body as FormData)
     if (url.endsWith('/sendRichMessage')) return rich(init.body as string | FormData)
     if (/\/(?:sendPhoto|sendDocument)$/u.test(url)) return media(url.split('/').at(-1)!, init.body as string | FormData)
     if (url.endsWith('/sendMessage')) {
@@ -38,14 +41,14 @@ function setup(readThreadTitle: (threadId: string) => Promise<string> = async ()
       notify = listener
       return () => {}
     },
-  }, { readThreadTitle, asyncQuestions })
+  }, { readThreadTitle, asyncQuestions, voiceReply })
   bridge.connectThread('one', 42)
   const item = (value: unknown, threadId = 'one', turnId = 't') =>
     notify({ method: 'item/completed', params: { threadId, turnId, item: value } })
   const complete = (items: unknown[], id = 't') =>
     notify({ method: 'turn/completed', params: { threadId: 'one', turn: { id, items } } })
   const messages = () => send.mock.calls.map(([message]) => [message.chat_id, message.text])
-  return { bridge, notify, item, complete, send, media, rich, messages, rpc, receive: (updates: unknown[]) => receive(updates), asyncQuestions, steer }
+  return { bridge, notify, item, complete, send, media, rich, voiceReply, sendVoice, messages, rpc, receive: (updates: unknown[]) => receive(updates), asyncQuestions, steer }
 }
 
 const update = { type: 'agentMessage', id: 'a', phase: 'commentary', text: 'Checking' }
@@ -832,4 +835,95 @@ it('does not retry a rate-limited photo as a document', async () => {
   s.complete([{ ...final, text: `![Chart](<${path}>)\nAfter` }])
   await vi.waitFor(() => expect(s.messages().at(-1)).toEqual([42, 'After']))
   expect(s.media.mock.calls.map(([method]) => method)).toEqual(['sendPhoto'])
+})
+
+it('only speaks new successful final answers after opt-in, independently of progress', async () => {
+  const s = setup()
+  const delivered = () => Response.json({ ok: true, result: { message_id: 51 } })
+  s.rich.mockImplementation(async () => delivered())
+  s.send.mockImplementation(async () => delivered())
+  s.complete([final], 'disabled')
+  s.bridge.configureVoice(true)
+  s.bridge.configureProgress(true)
+  s.item(update)
+  s.bridge.forwardWebMessage('one', 'User')
+  s.notify({ method: 'turn/completed', params: { threadId: 'one', turn: { id: 'failed', status: 'failed', items: [final] } } })
+  await flush()
+  expect(s.voiceReply).not.toHaveBeenCalled()
+  s.bridge.configureProgress(false)
+  s.complete([update, final], 'new')
+  s.complete([final], 'new')
+  await flush()
+  expect(s.voiceReply).toHaveBeenCalledExactlyOnceWith('Done', expect.any(AbortSignal))
+  expect(s.sendVoice).toHaveBeenCalledOnce()
+  const form = s.sendVoice.mock.calls[0][0]
+  expect(form.get('chat_id')).toBe('42')
+  expect(form.get('reply_parameters')).toBe('{"message_id":51}')
+  expect(form.get('disable_notification')).toBe('true')
+  expect((form.get('voice') as Blob).type).toBe('audio/ogg')
+})
+
+it('shares audio across linked chats and replies to each actual fallback message', async () => {
+  const s = setup()
+  s.bridge.connectThread('one', 43)
+  s.bridge.configureVoice(true)
+  s.send.mockImplementation(async message => Response.json({ ok: true, result: { message_id: message.chat_id + 100 } }))
+  s.complete([final])
+  await flush()
+  expect(s.voiceReply).toHaveBeenCalledOnce()
+  expect(s.sendVoice.mock.calls.map(([form]) => [form.get('chat_id'), form.get('reply_parameters')])).toEqual([
+    ['42', '{"message_id":142}'], ['43', '{"message_id":143}'],
+  ])
+})
+
+it.each(['switch', 'stop', 'disable', 'token'])('does not deliver stale voice after %s', async reason => {
+  const s = setup()
+  s.bridge.configureVoice(true)
+  s.rich.mockImplementation(async () => Response.json({ ok: true, result: { message_id: 3 } }))
+  let finish!: (value: Buffer) => void
+  s.voiceReply.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  s.complete([final])
+  await flush()
+  expect(s.voiceReply).toHaveBeenCalledOnce()
+  s.bridge.forwardWebMessage('one', 'next')
+  await flush()
+  expect(s.messages()).toEqual([[42, '🔵 <b>Дом</b>\nnext']])
+  if (reason === 'switch') {
+    s.bridge.connectThread('two', 42)
+    s.bridge.connectThread('one', 42)
+  } else if (reason === 'disable') {
+    s.bridge.configureVoice(false)
+    s.bridge.configureVoice(true)
+  } else if (reason === 'token') s.bridge.configureToken('changed')
+  else s.bridge.stop()
+  finish(Buffer.from('late'))
+  await flush()
+  expect(s.sendVoice).not.toHaveBeenCalled()
+})
+
+it('does not generate voice without confirmation of text delivery', async () => {
+  const s = setup()
+  s.bridge.configureVoice(true)
+  s.rich.mockRejectedValueOnce(new Error('no acknowledgement'))
+  s.complete([final], 'a')
+  s.complete([final], 'b')
+  await flush()
+  expect(s.voiceReply).not.toHaveBeenCalled()
+  expect(s.send).toHaveBeenCalledOnce()
+})
+
+it('does not resend text after a voice failure and keeps the next turn working', async () => {
+  const s = setup()
+  s.bridge.configureVoice(true)
+  s.rich.mockImplementation(async () => Response.json({ ok: true, result: { message_id: 52 } }))
+  s.voiceReply.mockRejectedValueOnce(new Error('private data'))
+  s.sendVoice.mockRejectedValueOnce(new Error('timeout'))
+  for (const id of ['one', 'two', 'three']) {
+    s.complete([final], id)
+    await flush()
+  }
+  expect(s.rich).toHaveBeenCalledTimes(3)
+  expect(s.send).not.toHaveBeenCalled()
+  expect(s.sendVoice).toHaveBeenCalledTimes(2)
+  expect(s.bridge.getStatus().lastError).not.toContain('private')
 })

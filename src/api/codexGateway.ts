@@ -361,6 +361,7 @@ export type TelegramStatus = {
 
 export type TelegramConfig = {
   sendProgress: boolean
+  sendVoice: boolean
   botToken: string
   allowedUserIds: Array<number | '*'>
 }
@@ -3329,6 +3330,7 @@ export async function configureTelegramBot(
   botToken: string,
   allowedUserIds: Array<number | '*'>,
   sendProgress: boolean,
+  sendVoice: boolean,
 ): Promise<void> {
   const response = await fetch('/codex-api/telegram/configure-bot', {
     method: 'POST',
@@ -3337,6 +3339,7 @@ export async function configureTelegramBot(
       botToken,
       allowedUserIds,
       sendProgress,
+      sendVoice,
     }),
   })
   const payload = await response.json()
@@ -3374,6 +3377,7 @@ export async function getTelegramConfig(): Promise<TelegramConfig> {
   }
   return {
     sendProgress: data.sendProgress === true,
+    sendVoice: data.sendVoice === true,
     botToken: typeof data.botToken === 'string' ? data.botToken : '',
     allowedUserIds,
   }

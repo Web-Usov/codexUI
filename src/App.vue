@@ -516,6 +516,13 @@
                 <div class="sidebar-settings-field-help">
                   {{ t('Each linked chat receives progress updates and images Codex opens in that thread, including screenshots.') }}
                 </div>
+                <label class="sidebar-settings-telegram-progress">
+                  <input v-model="telegramSendVoiceDraft" type="checkbox" :disabled="isTelegramSaving">
+                  <span>{{ t('Receive voice replies') }}</span>
+                </label>
+                <div class="sidebar-settings-field-help">
+                  {{ t('After each final answer, linked chats also receive a short AI-generated voice note. Uses your ChatGPT account and Codex Realtime. Requires Node.js 22 or later.') }}
+                </div>
                 <div v-if="telegramConfigError" class="sidebar-settings-telegram-error">
                   <span>{{ telegramConfigError }}</span>
                   <a class="visible-error-feedback" :href="feedbackMailto" @click="prepareFeedbackLink($event, telegramConfigError)">{{ t('Send feedback') }}</a>
@@ -1825,6 +1832,7 @@ const isTelegramConfigOpen = ref(false)
 const telegramBotTokenDraft = ref('')
 const telegramAllowedUserIdsDraft = ref('')
 const telegramSendProgressDraft = ref(false)
+const telegramSendVoiceDraft = ref(false)
 const telegramConfigError = ref('')
 const isTelegramSaving = ref(false)
 const isCreateFolderOpen = ref(false)
@@ -2463,6 +2471,7 @@ async function refreshTelegramConfig(): Promise<void> {
     const config = await getTelegramConfig()
     telegramBotTokenDraft.value = config.botToken
     telegramSendProgressDraft.value = config.sendProgress
+    telegramSendVoiceDraft.value = config.sendVoice
     telegramAllowedUserIdsDraft.value = config.allowedUserIds.map((value) => String(value)).join('\n')
     telegramConfigError.value = ''
   } catch (error) {
@@ -2502,7 +2511,7 @@ async function saveTelegramConfig(): Promise<void> {
   isTelegramSaving.value = true
   telegramConfigError.value = ''
   try {
-    await configureTelegramBot(botToken, allowedUserIds, telegramSendProgressDraft.value)
+    await configureTelegramBot(botToken, allowedUserIds, telegramSendProgressDraft.value, telegramSendVoiceDraft.value)
     telegramAllowedUserIdsDraft.value = allowedUserIds.map((value) => String(value)).join('\n')
     await Promise.all([
       refreshTelegramConfig(),

@@ -16,6 +16,7 @@ import { buildAppServerArgs } from './appServerRuntimeConfig.js'
 import { callRpcWithRateLimitDecodeRecovery } from './rateLimitDecodeRecovery.js'
 import { normalizeReasoningEffort } from '../utils/reasoningEffort.js'
 import { makeThreadTitle } from '../utils/threadTitle.js'
+import { codexVoiceReply } from './codexVoice.js'
 import { TechnicalTitles, readTechnicalModels, saveTechnicalModel } from './technicalTasks.js'
 import { createJsonRpcLineReader } from './jsonRpcLineReader.js'
 import { handleReviewRoutes } from './reviewGit.js'
@@ -4913,6 +4914,7 @@ let sessionIndexThreadTitleCacheState: SessionIndexThreadTitleCacheState = {
 
 type TelegramBridgeConfigState = {
   sendProgress: boolean
+  sendVoice: boolean
   botToken: string
   chatIds: number[]
   allowedUserIds: Array<number | '*'>
@@ -5597,7 +5599,7 @@ async function rollbackCreatedWorktree(
 
 function normalizeTelegramBridgeConfig(value: unknown): TelegramBridgeConfigState {
   const record = asRecord(value)
-  if (!record) return { botToken: '', chatIds: [], allowedUserIds: [], sendProgress: false }
+  if (!record) return { botToken: '', chatIds: [], allowedUserIds: [], sendProgress: false, sendVoice: false }
   const botToken = typeof record.botToken === 'string' ? record.botToken.trim() : ''
   const rawChatIds = Array.isArray(record.chatIds) ? record.chatIds : []
   const chatIds = Array.from(new Set(rawChatIds
@@ -5620,7 +5622,7 @@ function normalizeTelegramBridgeConfig(value: unknown): TelegramBridgeConfigStat
   const allowedUserIds: Array<number | '*'> = allowAllUsers
     ? ['*' as const, ...normalizedAllowedUserIds]
     : normalizedAllowedUserIds
-  return { botToken, chatIds, allowedUserIds, sendProgress: record.sendProgress === true }
+  return { botToken, chatIds, allowedUserIds, sendProgress: record.sendProgress === true, sendVoice: record.sendVoice === true }
 }
 
 async function readTelegramBridgeConfig(): Promise<TelegramBridgeConfigState> {
@@ -5630,7 +5632,7 @@ async function readTelegramBridgeConfig(): Promise<TelegramBridgeConfigState> {
     const payload = asRecord(JSON.parse(raw)) ?? {}
     return normalizeTelegramBridgeConfig(payload)
   } catch {
-    return { botToken: '', chatIds: [], allowedUserIds: [], sendProgress: false }
+    return { botToken: '', chatIds: [], allowedUserIds: [], sendProgress: false, sendVoice: false }
   }
 }
 
@@ -6954,6 +6956,9 @@ export function createTelegramThreadBridge(
     projects,
     asyncQuestions: appServer.asyncQuestions,
     transcribeVoice: transcribeTelegramVoice,
+    voiceReply: (text, signal) => codexVoiceReply(
+      text, signal, () => new AppServerProcess(true), join(getCodexHomeDir(), 'technical-models.json'),
+    ),
     readThreadTitle: async (threadId) => {
       // Match the sidebar's precedence without merging the entire title index.
       const indexed = (await readThreadTitlesFromSessionIndex()).titles[threadId]
@@ -7101,6 +7106,7 @@ export function createCodexBridgeMiddleware(): CodexBridgeMiddleware {
     telegramBridge.configureToken(config.botToken)
     telegramBridge.configureAllowedUserIds(config.allowedUserIds)
     telegramBridge.configureProgress(config.sendProgress)
+    telegramBridge.configureVoice(config.sendVoice)
     telegramBridge.start()
   }
   void readTelegramBridgeConfig()
@@ -9195,6 +9201,7 @@ export function createCodexBridgeMiddleware(): CodexBridgeMiddleware {
           botToken,
           allowedUserIds: rawAllowedUserIds,
           sendProgress: payload?.sendProgress,
+          sendVoice: payload?.sendVoice,
         })
         if (config.allowedUserIds.length === 0) {
           setJson(res, 400, { error: 'At least one allowed Telegram user ID is required' })
@@ -9214,6 +9221,7 @@ export function createCodexBridgeMiddleware(): CodexBridgeMiddleware {
             botToken: config.botToken,
             allowedUserIds: config.allowedUserIds,
             sendProgress: config.sendProgress,
+            sendVoice: config.sendVoice,
           },
         })
         return
