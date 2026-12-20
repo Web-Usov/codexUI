@@ -127,3 +127,7 @@ PR review comments on the provider-lock branch identified follow-up risks to res
 - Source: [thread-locked-provider-models.md](../../raw/fixes/thread-locked-provider-models.md)
 - Source: [provider-config-restart-and-review-followups.md](../../raw/fixes/provider-config-restart-and-review-followups.md)
 - [merge-to-main-workflow.md](./merge-to-main-workflow.md)
+
+## Current compatibility contract
+
+Named models and Docker observations above are historical examples, not current availability guarantees. The maintained Zen implementation infers protocol per model and uses raw native Responses or translated tool-capable Chat streams. See [Zen hybrid routing](../../../wiki/zen-hybrid-routing.md), [ProxySpec](../../../ProxySpec.md) and the [maintained source](../../raw/projects/maintained-codexui-contracts.md). Custom-provider overrides/session headers and strict system normalization are described there separately.

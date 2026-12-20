@@ -4,12 +4,13 @@
 The integrated terminal feature adds a Codex.app-style xterm panel to local/worktree threads in `codex-web-local`. It gives each thread an interactive PTY scoped to the thread working directory and exposes a readable snapshot endpoint for recent terminal output.
 
 ## Source
+- [Maintained terminal contract](../../raw/projects/maintained-codexui-contracts.md)
 - [Integrated terminal implementation source](../../raw/features/integrated-terminal.md)
 - [Manual test domain folders source](../../raw/features/manual-test-domain-folders.md)
 
 ## Architecture
 - The browser renders the terminal with `@xterm/xterm` and `@xterm/addon-fit` in `ThreadTerminalPanel.vue`.
-- The server bridge manages PTYs with `node-pty` in `terminalManager.ts`.
+- The server bridge manages PTYs with `node-pty`, falling back to optional prebuilt `@lydell/node-pty` in `terminalManager.ts`.
 - Terminal notifications reuse the existing `/codex-api/ws` stream with Codex.app-style event names:
   - `terminal-attached`
   - `terminal-init-log`
@@ -55,9 +56,13 @@ The integrated terminal feature adds a Codex.app-style xterm panel to local/work
   - cwd output
   - snapshot endpoint
   - hide/reopen and refresh/reopen
-  - new terminal replacement
+  - additional terminal tab without replacing the existing PTY
   - close cleanup
   - desktop/mobile/tablet layout
 
 ## Related Pages
 - [Entity: codex-web-local](../entities/codex-web-local.md)
+
+## Current controls and restart scope
+
+The header button directly toggles the terminal. The adjacent quick-command menu is separate and discovers project scripts/Make targets. Unavailable PTY support disables the control with an explanation. Browser reattach can recover a live PTY and recent output; restarting the service ends those processes. See the [chat guide](../../../docs/chat.md#terminal).

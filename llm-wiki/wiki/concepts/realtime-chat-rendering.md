@@ -75,3 +75,7 @@ Useful assertions:
 - bold/triple-asterisk wrapped links render without stray `*` characters
 - large image-heavy threads render images through `/codex-local-image`, not `data:` URLs
 - `thread/resume` payloads stay bounded even when raw JSONL files are tens of MB
+
+## Maintained transport and chat state
+
+The incremental JSON-RPC line reader avoids rescanning an ever-growing buffer when a large stdout response arrives in chunks. This is a concrete read-path change, not a measured latency claim. Current queue/recovery/version contracts are described in [chat state](chat-state-and-versions.md), based on the [maintained source](../../raw/projects/maintained-codexui-contracts.md).

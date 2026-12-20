@@ -4,9 +4,13 @@
 - [overview.md](./overview.md): top-level scope and navigation for this wiki.
 
 ## Entities
-- [entities/codex-web-local.md](./entities/codex-web-local.md): project identity, stack, and operational profile.
+- [entities/codex-web-local.md](./entities/codex-web-local.md): CodexUI identity, inherited names, stack, and operational profile.
 
 ## Concepts
+- [concepts/chat-state-and-versions.md](./concepts/chat-state-and-versions.md): queue concurrency, manual recovery and forked prompt versions.
+- [concepts/technical-models.md](./concepts/technical-models.md): technical-model preferences, Thinking and background titles.
+- [concepts/interface-preferences.md](./concepts/interface-preferences.md): localization, notifications and reported subagents.
+- [concepts/telegram-workflows.md](./concepts/telegram-workflows.md): shared projects/questions, media, rich replies and Realtime voice.
 - [concepts/composer-slash-menu.md](./concepts/composer-slash-menu.md): slash-triggered skill discovery plus `/goal` and `/plan` composer actions.
 - [concepts/integrated-terminal.md](./concepts/integrated-terminal.md): Codex.app-style integrated xterm/PTY terminal architecture, edge cases, and verification.
 - [concepts/directory-hub-composio-skills.md](./concepts/directory-hub-composio-skills.md): Directory Hub tab routing, Composio connector behavior, Skills search/install semantics, and edge-case testing.
@@ -19,6 +23,7 @@
 - [concepts/project-zip-portability.md](./concepts/project-zip-portability.md): project ZIP export/import, chat JSONL portability, and local-only security posture.
 
 ## Sources
+- [../raw/projects/maintained-codexui-contracts.md](../raw/projects/maintained-codexui-contracts.md): implementation-backed contracts for the maintained continuation.
 - [../raw/features/composer-slash-menu.md](../raw/features/composer-slash-menu.md): source facts for slash-triggered skills and goal/plan command behavior.
 - [../raw/features/integrated-terminal.md](../raw/features/integrated-terminal.md): source facts for the integrated terminal implementation and follow-up tests.
 - [../raw/features/directory-hub-composio-skills-search.md](../raw/features/directory-hub-composio-skills-search.md): source facts for Directory Hub, Composio connectors, Skills search/install, and edge-case tests.

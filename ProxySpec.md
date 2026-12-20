@@ -1,272 +1,104 @@
-# Provider Proxy Spec
+# Provider proxy contract
 
-This document describes the local provider proxy used by Codex Web Local for OpenRouter, OpenCode Zen, and custom OpenAI-compatible endpoints.
+CodexUI presents local Responses-compatible endpoints to Codex app-server while routing to native Responses or Chat Completions upstreams. User configuration is described in [Models and providers](docs/models-and-providers.md). This is an implementation contract; provider/model access still needs live acceptance.
 
-## Goal
+## Routes and runtime configuration
 
-Codex CLI expects to talk to a Responses API-compatible provider. Many third-party providers either only support Chat Completions or support Responses with provider-specific tool restrictions. The local proxy keeps Codex speaking Responses API while adapting requests and responses to the selected upstream provider.
+| Provider | Local route | Upstream |
+| --- | --- | --- |
+| OpenRouter | `/codex-api/openrouter-proxy/v1/responses` | `https://openrouter.ai/api/v1/responses` or `/chat/completions` |
+| OpenCode Zen | `/codex-api/zen-proxy/v1/responses` | `https://opencode.ai/zen/v1/responses` or `/chat/completions`, selected per model |
+| Custom | `/codex-api/custom-proxy/v1/responses` | `<baseUrl>/responses` or `<baseUrl>/chat/completions` |
 
-Success criteria:
+The app passes local provider base URL and `wire_api="responses"` to the Codex child using runtime `-c` configuration when the port is known. Local placeholder bearer tokens are not the upstream key. Provider configuration/keys are read from `$CODEX_HOME/webui-free-mode.json`. Runtime provider flags avoid rewriting the user's normal Codex config for this local path.
 
-- Codex always receives Responses-shaped responses from the local app server.
-- Providers can be used in either Responses mode or Completions mode when supported.
-- Tool calls, tool results, and bash execution continue to work in Completions mode.
-- Upstream provider errors are returned as-is whenever possible.
-- Provider-specific payload fixes are isolated in provider-specific wrappers.
+For Custom/OpenRouter, saved `wireApi: 'responses' | 'chat'` selects a requested upstream format, subject to wrapper behavior. Zen's saved/caller wireApi is retained for compatibility; actual dispatch uses the requested model's catalog metadata. Never change a global Codex wire API when a Zen model is selected.
 
-## Local Routes
+## Shared adapter flow
 
-The app server exposes one Responses-compatible route per provider:
+`handleUnifiedResponsesProxyRequest`:
 
-| Provider | Local route | Upstream Responses | Upstream Chat Completions |
-| --- | --- | --- | --- |
-| OpenRouter | `/codex-api/openrouter-proxy/v1/responses` | `https://openrouter.ai/api/v1/responses` | `https://openrouter.ai/api/v1/chat/completions` |
-| OpenCode Zen | `/codex-api/zen-proxy/v1/responses` | `https://opencode.ai/zen/v1/responses` | `https://opencode.ai/zen/v1/chat/completions` |
-| Custom endpoint | `/codex-api/custom-proxy/v1/responses` | `<baseUrl>/responses` | `<baseUrl>/chat/completions` |
+1. Checks wrapper-specific key requirements and reads the incoming Responses request.
+2. Resolves the wire API, then applies provider request preparation/tool normalization.
+3. Chooses the upstream route, including an explicitly enabled wrapper tool fallback.
+4. Converts to Chat payload where needed, or sanitizes native Responses payload.
+5. Applies supported custom request overrides after conversion/sanitization.
+6. Adds wrapper headers plus common content/auth headers and performs the upstream request.
+7. Streams native Responses or translates the Chat result/stream back into Responses semantics.
 
-Even when the user selects Completions mode, Codex is configured to call the local `/responses` route. The proxy performs the final upstream protocol conversion.
+## Responses → Chat
 
-## Runtime Configuration
-
-When the app server port is known, provider config is passed to Codex CLI with `-c` arguments instead of modifying `~/.codex/config.toml`.
-
-OpenRouter:
-
-```toml
-model_provider = "openrouter-free"
-model_providers.openrouter-free.base_url = "http://127.0.0.1:<port>/codex-api/openrouter-proxy/v1"
-model_providers.openrouter-free.wire_api = "responses"
-model_providers.openrouter-free.experimental_bearer_token = "openrouter-proxy-token"
-```
-
-OpenCode Zen:
-
-```toml
-model_provider = "opencode-zen"
-model_providers.opencode-zen.base_url = "http://127.0.0.1:<port>/codex-api/zen-proxy/v1"
-model_providers.opencode-zen.wire_api = "responses"
-model_providers.opencode-zen.experimental_bearer_token = "zen-proxy-token"
-```
-
-Custom endpoint:
-
-```toml
-model_provider = "custom-endpoint"
-model_providers.custom-endpoint.base_url = "http://127.0.0.1:<port>/codex-api/custom-proxy/v1"
-model_providers.custom-endpoint.wire_api = "responses"
-model_providers.custom-endpoint.experimental_bearer_token = "custom-proxy-token"
-```
-
-The token in Codex config is only a local proxy placeholder. The real provider key is read by the app server from `~/.codex/webui-free-mode.json`.
-
-## Mode Selection
-
-The persisted provider state contains `wireApi`:
-
-```ts
-type WireApi = 'responses' | 'chat'
-```
-
-The UI labels these as:
-
-- `Responses`: forward to upstream Responses API.
-- `Completions`: convert to upstream Chat Completions API.
-
-For local proxy routes, Codex still uses `wire_api="responses"` in both modes. `wireApi` controls only what the proxy sends upstream.
-
-## Unified Proxy Flow
-
-All provider wrappers call `handleUnifiedResponsesProxyRequest`.
-
-High-level flow:
-
-1. Read the incoming Responses request from Codex.
-2. Load the real provider bearer token and selected `wireApi`.
-3. Decide upstream protocol:
-   - Responses mode: send Responses payload upstream.
-   - Completions mode: convert to Chat Completions payload.
-   - Provider fallback: optionally force Responses when tools require it.
-4. Send request to upstream provider.
-5. If upstream used Chat Completions, convert the response back to Responses format.
-6. Return status, body, and errors to Codex.
-
-## Responses To Chat Translation
-
-When using Chat Completions upstream, the proxy maps:
-
-| Responses field/item | Chat Completions field/item |
+| Input | Result |
 | --- | --- |
-| `input: string` | one `user` message |
-| `instructions` | one leading `system` message |
-| `input[].type = "message"` | message with mapped role |
-| `role = "developer"` | `system` role |
-| `function_call` | assistant message with `tool_calls` |
-| `function_call_output` | `tool` message with `tool_call_id` |
-| `computer_call_output` | `tool` message with `tool_call_id` |
-| `max_output_tokens` | `max_tokens` |
-| `temperature` | `temperature` |
-| `top_p` | `top_p` |
-| `tools[].type = "function"` | `tools[].type = "function"` with nested `function` object |
-| `tool_choice` function | Chat function `tool_choice` |
+| `instructions` and input `system`/`developer` message text | One leading `system` message, joined in encountered order with blank lines. |
+| String input / user or assistant message | Corresponding conversation message; supported content conversion preserves text/images. |
+| `function_call` | Assistant tool call with stable call ID/name/arguments. |
+| `function_call_output` / supported tool output | Tool message matching the call ID. |
+| `max_output_tokens` | `max_tokens`. |
+| `temperature`, `top_p` | Corresponding sampling fields. |
+| Function tools/tool choice | Chat function-tool schema and choice. |
 
-Unsupported non-function tools are omitted from Chat Completions payloads because standard Chat Completions only accepts function tools.
+System normalization allows strict Chat providers such as Qwen to accept Codex history with multiple instruction sources. It does not inject a new application prompt or discard the non-system conversation order. Readable reasoning summaries are replayed as supported `reasoning_content`; encrypted/private provider reasoning is not made portable across API families.
 
-## Chat To Responses Translation
+Standard Chat conversion handles executable function tools. Unsupported hosted/custom tools require wrapper support; dropping or rejecting a tool depends on the wrapper, not on a claim that every tool works everywhere.
 
-When upstream returns a Chat Completions response, the proxy maps:
+## Custom endpoint overrides and session identity
 
-| Chat Completions item | Responses item |
-| --- | --- |
-| `choices[].message.content` | `output[].type = "message"` with `output_text` |
-| `choices[].message.tool_calls[]` | `output[].type = "function_call"` |
-| `tool_calls[].id` | `call_id` |
-| `tool_calls[].function.name` | `name` |
-| `tool_calls[].function.arguments` | `arguments` |
-| `usage.prompt_tokens` | `usage.input_tokens` |
-| `usage.completion_tokens` | `usage.output_tokens` |
-| `usage.total_tokens` | `usage.total_tokens` |
+`requestOverrides` must be a JSON object; the UI validates it and stores it with provider state. Values are applied after conversion, so the same override can affect either upstream format. Keys `model`, `input`, `messages`, `instructions`, `tools`, `tool_choice` and `stream` are reserved and ignored in overrides. Other keys still need upstream support.
 
-This is the critical part that lets Codex continue its tool loop after a Chat Completions provider asks for a bash/tool call.
+Example for an endpoint supporting these fields:
 
-## Streaming Behavior
+```json
+{"temperature": 0.2, "reasoning_effort": "none"}
+```
 
-If Chat Completions streaming is active and no tool loop is involved, the proxy converts streaming chat deltas into Responses-style server-sent events:
+Custom wrapper headers derive from Codex `thread-id`, falling back to `session-id`. A valid value matches `[A-Za-z0-9._:-]{1,128}` and is forwarded as both `session-id` and `x-opencode-claude-session`. Missing/malformed values omit these added headers. This keeps independent threads from colliding on an identical initial AGENTS.md preamble in session-aware upstreams. These are session identifiers, not credentials.
 
-- `response.created`
-- `response.output_item.added`
-- `response.content_part.added`
-- `response.output_text.delta`
-- `response.output_text.done`
-- `response.content_part.done`
-- `response.output_item.done`
-- `response.completed`
-
-If the upstream Chat Completions response is non-streaming but Codex requested streaming, the proxy sends a synthetic Responses SSE completion from the final converted response.
-
-## Provider Wrappers
-
-Provider wrappers only define provider-specific endpoints and behavior.
+## Wrapper differences
 
 ### OpenRouter
 
-OpenRouter wrapper:
-
-- Responses endpoint: `https://openrouter.ai/api/v1/responses`
-- Chat endpoint: `https://openrouter.ai/api/v1/chat/completions`
-- Allows fallback to Responses when tools or tool outputs are present.
-- Sanitizes Responses tool entries before forwarding to OpenRouter.
-
-Allowed OpenRouter Responses tool types:
-
-- `function`
-- `openrouter:datetime`
-- `openrouter:image_generation`
-- `openrouter:experimental__search_models`
-- `openrouter:web_search`
-
-If no valid tools remain after sanitization, the proxy removes both `tools` and `tool_choice`.
-
-This prevents OpenRouter from rejecting Codex-local tool descriptors with errors like:
-
-```text
-Invalid Responses API request
-tools[N]: No matching discriminator
-```
+When configured for Chat but a request has tools/tool outputs, OpenRouter's wrapper may choose Responses via `allowToolFallbackToResponses`. Responses tools are filtered to `function`, `openrouter:datetime`, `openrouter:image_generation`, `openrouter:experimental__search_models` and `openrouter:web_search`. If none remain, tools and tool_choice are removed. A Chat UI selection therefore does not promise that every tool turn uses upstream Chat.
 
 ### OpenCode Zen
 
-OpenCode Zen wrapper:
+[Zen hybrid routing](wiki/zen-hybrid-routing.md) is the authoritative detailed contract. The wrapper infers route from the shared model catalog, prepares executable/namespace tool aliases and uses `responsesPayloadFormat: 'raw'`. It does **not** send a Chat-shaped body to the native Responses endpoint.
 
-- Responses endpoint: `https://opencode.ai/zen/v1/responses`
-- Chat endpoint: `https://opencode.ai/zen/v1/chat/completions`
-- Uses `responsesPayloadFormat: "chat"` for Responses endpoint compatibility.
-- Does not fallback to Responses for tool traffic in Completions mode.
+Catalog policy: five-minute cache, concurrent load coalescing, 30-second failure backoff, last-known-good expiry after 24 hours, at most eight credential cache entries. Keyless discovery uses zero input/output prices. Unknown API routes, missing tool capability and incompatible content/response IDs are rejected; there is no speculative second-protocol retry after a failed/partial response.
 
-### Custom Endpoint
+Required bash/read admission tools alias real executable shell functions, not dummy tools. Namespace aliases are restored in upstream events. Native Responses reasoning remains native; Chat receives portable readable history. The upstream capability check determines image support. Hosted search/image generation are disabled in Zen runtime configuration; other unsupported tools fail explicitly.
 
-Custom endpoint wrapper:
+### Custom
 
-- Responses endpoint: `<baseUrl>/responses`
-- Chat endpoint: `<baseUrl>/chat/completions`
-- Does not filter provider-advertised models.
-- Does not apply provider-specific tool sanitization.
-- Returns upstream errors without rewriting them when possible.
+The wrapper joins endpoint suffixes to the configured base URL, forwards valid session identity, applies overrides and does not use OpenRouter's tool fallback/sanitizer. The endpoint must be OpenAI-compatible; custom protocols need a separate adapter. Provider model names are not filtered simply because they use aliases such as `auto-*`.
 
-## Why Direct Chat Mode Was Not Enough
+## Chat → Responses and streaming
 
-Directly setting Codex to `wire_api="chat"` is not reliable for this app because Codex and the app server expect Responses-shaped tool-loop semantics. A plain Chat Completions provider can return valid text, but Codex may not receive the function-call output shape it needs to continue with bash/tool execution.
+Assistant text becomes Responses message/output_text; tool calls become function_call items with stable `call_id`, names and arguments. Usage maps prompt/completion/total tokens to input/output/total. Responses requests can receive synthetic SSE completion when the upstream Chat result is buffered.
 
-The local proxy solves this by:
+For the shared adapter without tool-stream support, tool-capable Chat requests use non-streaming upstream completion to obtain complete calls; plain Chat text can be translated as a stream. Zen opts into `streamToolCalls`, using `chatResponsesStream.ts` to translate text, reasoning, function arguments, completion state and usage. Native Responses streams pass through, with wrapper alias restoration as required.
 
-- Presenting Responses API to Codex.
-- Translating Chat Completions tool calls back into Responses `function_call` items.
-- Translating tool results from Responses input back into Chat `tool` messages on the next request.
+The Zen streaming contract bounds translated data to 32 MiB and individual event frames to 4 MiB. Truncated streams fail rather than advertise successful completion. Do not generalize these bounds or tool-stream behavior to every wrapper without reading its options.
 
-## Why OpenRouter Failed Before
+## Errors and diagnostics
 
-The failing `hi` case happened because Codex sent a Responses request containing tool entries that OpenRouter does not accept in its Responses schema. OpenRouter validated the full `tools` array and rejected the request before the model could answer.
+Missing required keys return the wrapper's local 401. Zen can allow keyless models. Upstream JSON errors/statuses are forwarded where possible; non-JSON failures are wrapped with a bounded response prefix. Transport failures become proxy errors. An upstream-header hook failure produces local 500. Avoid replacing provider failures with unrelated account-refresh messages.
 
-The proxy fix avoids that failure by sanitizing OpenRouter Responses tools and by routing Completions mode through the unified adapter.
+`CODEXUI_PROXY_DEBUG=1` is an existing development facility and can log upstream request/response payloads. Treat such output as sensitive; it is not a redacted production diagnostic interface. Do not include real credentials or private prompts in shared logs.
 
-## Error Handling
+## Verification and remaining scope
 
-Rules:
+Existing automated coverage includes system-message normalization, reasoning round trips, request overrides in both formats, session header separation, Zen model routing/tool aliases and streaming translation. See `src/server/unifiedResponsesProxy*.test.ts`, `customEndpointProxy.test.ts`, `zenProxy.test.ts`, `zenModelCatalog.test.ts` and `chatResponsesStream.test.ts`.
 
-- Missing local provider key returns a local `401` with the provider-specific missing-key message.
-- Upstream JSON errors are forwarded with their original status when possible.
-- Non-JSON upstream failures are returned as JSON with the raw response prefix as the message.
-- Network/proxy failures return `502` with `Proxy error: <message>`.
-- The proxy must not replace provider errors with unrelated auth-refresh errors.
+Manual scenarios are indexed in [Providers and models](tests/providers-models/index.md). Behavioral changes to providers/auth/startup/send handling require the packaged Docker workflow in [AGENTS.md](AGENTS.md), plus the affected focused tests and build. Preserve the distinction between mocked upstream success and a live provider/tool completion.
 
-## Caveats
+Remaining compatibility work is feature/provider-specific: test real model access, tool execution, attachments, auth/rate limits and errors for the target environment. Do not treat the former generic TODO list as evidence that already implemented tests/streaming are absent or that every provider matrix is complete.
 
-The proxy is a compatibility adapter, not a guarantee that every provider behaves identically to OpenAI Responses API.
+## Code map
 
-- No custom prompts are injected by the proxy. Behavior changes come from request/response translation only.
-- Completions mode still presents a local Responses API surface to Codex. This is intentional because Codex tool execution depends on Responses-shaped tool-loop semantics.
-- OpenRouter Responses mode sanitizes unsupported tool entries. This avoids schema rejection, but it also means unsupported provider tools are not available unless explicitly allowed by the OpenRouter wrapper.
-- Non-function tools are not converted into Chat Completions tools. Standard Chat Completions only supports function tools in the shape this proxy emits.
-- Streaming tool-call deltas from Chat Completions are not fully reconstructed. Tool-capable turns should rely on non-streaming responses or providers that return complete tool calls.
-- Provider-specific built-in tools need explicit wrapper support. Adding a provider does not automatically make its custom tool types work.
-- Custom endpoints are assumed to be OpenAI-compatible. If a custom provider has a non-OpenAI schema, it needs a dedicated wrapper or adapter.
-- The proxy cannot make a weak model use tools correctly. It can preserve the protocol path, but tool-call quality still depends on the selected model.
-- Large context, provider rate limits, provider payload limits, and provider-side safety/filtering errors are still upstream constraints.
-- Chat Completions translation is intentionally conservative. Unknown Responses fields are not all mirrored into Chat payloads because sending provider-unsupported fields can break otherwise valid requests.
-- Error forwarding depends on upstream response shape. JSON provider errors are preserved best; HTML/plain-text failures are wrapped into a JSON error for Codex.
-- Local proxy placeholder bearer tokens are not security boundaries. They prevent Codex from needing direct provider keys, but the app server still holds and forwards the real key.
-
-## TODO
-
-- Add automated unit tests for Responses-to-Chat message conversion, including `function_call`, `function_call_output`, and `developer` role mapping.
-- Add automated unit tests for Chat-to-Responses conversion, including assistant text, tool calls, usage mapping, and empty choices.
-- Add integration tests with mocked upstream providers for OpenRouter, OpenCode Zen, and custom endpoint modes.
-- Add a regression test for the OpenRouter invalid tool discriminator failure.
-- Add a regression test that asks for `codex --version` in Completions mode and verifies a bash/tool call is emitted and completed.
-- Add explicit handling for Chat Completions streaming tool-call deltas if providers used in practice stream tool calls instead of returning complete tool calls.
-- Add structured proxy diagnostics in development mode that show selected upstream protocol, sanitized tool count, and upstream status without logging secrets.
-- Add provider capability metadata so the UI can warn when a selected mode/provider combination has known limitations.
-- Add a small compatibility matrix to the settings UI or docs for tested models/providers.
-- Add stricter validation for custom endpoint base URLs before saving settings.
-- Add opt-in debug capture for raw upstream request/response metadata with API keys and payload content redacted.
-- Revisit OpenCode Zen `responsesPayloadFormat: "chat"` after upstream behavior stabilizes or official docs clarify the expected payload.
-
-## Manual Verification
-
-Recommended smoke tests:
-
-1. OpenRouter Responses mode, send `hi`.
-2. OpenRouter Completions mode, ask `what codex cli version is?`; verify bash runs.
-3. OpenCode Zen Completions mode, ask `what codex cli version is?`; verify bash runs.
-4. Custom endpoint Completions mode against `http://127.0.0.1:8666/v1`, ask `what codex cli version is?`; verify bash runs.
-5. Custom endpoint model list should keep provider-advertised models, including `auto-*` aliases.
-6. Provider errors should display the actual upstream message.
-
-## Code Map
-
-- Unified adapter: `src/server/unifiedResponsesProxy.ts`
-- OpenRouter wrapper: `src/server/openRouterProxy.ts`
-- OpenCode Zen wrapper: `src/server/zenProxy.ts`
-- Custom endpoint wrapper: `src/server/customEndpointProxy.ts`
-- Provider CLI config: `src/server/freeMode.ts`
-- App server proxy routes: `src/server/codexAppServerBridge.ts`
-- UI API mode toggles: `src/App.vue`
+- Shared adapter and message conversion: `src/server/unifiedResponsesProxy.ts`.
+- Tool-capable translated streams: `src/server/chatResponsesStream.ts`.
+- Wrappers: `openRouterProxy.ts`, `zenProxy.ts`, `customEndpointProxy.ts`.
+- Zen catalog/aliases: `zenModelCatalog.ts`, `zenToolAliases.ts`.
+- Runtime provider state/config: `freeMode.ts`, `codexAppServerBridge.ts`.
+- User settings/API: `src/App.vue`, `src/api/codexGateway.ts`.

@@ -1,47 +1,21 @@
 ---
 name: github-pr-acceptance
-description: Use when the user explicitly asks to accept or merge a GitHub pull request and the PR must show as merged on GitHub, not only in local git history.
+description: Use when the user explicitly asks to accept or merge a GitHub pull request and its GitHub merged state must be verified.
 ---
 
-# GitHub PR Acceptance
+# GitHub PR acceptance
 
-## When To Use
+Apply only when merge is authorized. Follow AGENTS.md; canonical repository is `Web-Usov/codexUI`.
 
-Use this skill when the user explicitly asks to accept/merge a pull request on GitHub (not just locally).
+1. Recheck feature/main worktree cleanliness, branch, in-progress merge/rebase state, fetched refs, branch delta and current PR state. Inspect exact head, base, reviews and checks.
+2. Prefer the existing GitHub PR update/rebase/merge path. Resolve conflicts intentionally; do not merge locally first merely because this skill is invoked. Never use blanket conflict bias or a no-content `-s ours` linkage merge to force a PR status.
+3. Perform only the authorized merge against the verified head SHA. If checks/reviews or the head change, re-evaluate before merging. Test approval alone is not merge authorization.
+4. Verify GitHub reports MERGED with non-null mergedAt/mergeCommit, and verify fetched target containment. For example:
 
-## Goal
+   ```bash
+   gh pr view <number> --repo Web-Usov/codexUI --json state,mergedAt,mergeCommit,mergeStateStatus,url
+   ```
 
-Ensure the PR is shown as **MERGED** on GitHub, with `mergedAt` and `mergeCommit` populated.
+5. Synchronize local main only through the clean-worktree rules in AGENTS.md. Report the merge commit and any deployment still pending; merge does not imply deployment.
 
-## Workflow
-
-1. Perform local integration first
-- Merge intended work into local `main` using repository merge rules.
-
-2. Push `main` to canonical remote
-- For this project, canonical remote is `https://github.com/friuns2/codexUI.git`.
-
-3. Verify PR state
-- Run:
-  - `gh pr view <number> --repo friuns2/codexUI --json state,mergedAt,mergeCommit,mergeStateStatus,url`
-- If `state` is `MERGED`, stop.
-
-4. If still `OPEN`
-- If `mergeStateStatus` is `DIRTY` (common after rebase or cross-repo PR):
-  - push reconciled branch to PR head ref.
-  - if still open, create a no-content linkage merge commit on `main` against exact PR head SHA:
-    - `git checkout main`
-    - `git merge --no-ff -s ours <pr-head-sha> -m "Merge pull request #<number> from <owner>/<branch>"`
-  - push `main` again.
-
-5. Final verification (mandatory)
-- Re-run `gh pr view ...` and confirm:
-  - `state: MERGED`
-  - `mergedAt` is non-null
-  - `mergeCommit` is non-null
-
-## Notes
-
-- Local merge alone is not enough when user asks for GitHub acceptance.
-- Cross-repo PRs may remain open even after equivalent code lands if ancestry/linkage is missing.
-- If contributor attribution matters, avoid rewriting PR commit ancestry where possible.
+Use a local main merge only when no PR/GitHub path exists or the user explicitly requests it. A local merge does not by itself establish GitHub acceptance.
