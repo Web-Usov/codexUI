@@ -1,17 +1,17 @@
 {
   "name": "@brutalstrikedevs/codexapp",
   "version": "0.1.92",
-  "description": "A lightweight web interface for Codex that runs on top of the Codex app-server, allowing remote access from any browser",
+  "description": "Browser and Telegram clients for Codex app-server, with persistent queues, conversation versions and provider adapters",
   "type": "module",
   "license": "MIT",
   "author": "Pavel Voronin, Igor Levochkin",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/friuns2/codexui.git"
+    "url": "git+https://github.com/Web-Usov/codexUI.git"
   },
-  "homepage": "https://github.com/friuns2/codexui#readme",
+  "homepage": "https://github.com/Web-Usov/codexUI#readme",
   "bugs": {
-    "url": "https://github.com/friuns2/codexui/issues"
+    "url": "https://github.com/Web-Usov/codexUI/issues"
   },
   "publishConfig": {
     "access": "public"
