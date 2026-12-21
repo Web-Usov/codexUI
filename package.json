@@ -1,6 +1,6 @@
 {
   "name": "@brutalstrikedevs/codexapp",
-  "version": "0.1.92",
+  "version": "0.1.93",
   "description": "Browser and Telegram clients for Codex app-server, with persistent queues, conversation versions and provider adapters",
   "type": "module",
   "license": "MIT",
