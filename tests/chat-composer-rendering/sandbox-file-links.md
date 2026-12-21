@@ -7,7 +7,7 @@ Use the reviewed checkout, compatible dependencies and an isolated empty CODEX_H
 ## Exact actions
 
 1. Run `node scripts/testchat-sandbox-links.cjs` with `http://127.0.0.1:4173` serving this checkout.
-2. The script opens a TestChat conversation, types a unique `TESTCHAT_SANDBOX_...` marker into the composer and submits it once per theme. The synthetic model replies with Markdown links including the reported `[Скачать Uhome-PC.ps1](sandbox:/...)` form.
+2. The script opens a TestChat conversation, types a unique `TESTCHAT_SANDBOX_...` marker together with representative Markdown into the composer and submits it once per theme. The synthetic model replies with Markdown links including the reported `[Скачать Uhome-PC.ps1](sandbox:/...)` form.
 3. Inspect the actual assistant message row in light and dark themes at 1366×900. Check plain Markdown, an ordered-list link, bold-wrapped link, a backticked label, a bare sandbox URL, existing absolute/file:// links, HTTPS and a child-chat deep link.
 4. Check `hrefOk`, `titleOk` and `textOk` in `output/playwright/testchat-sandbox-links-report.json`. Fetch each synthetic linked file through the real local-browse endpoint and check its marker. Verify the sandbox image loads through the real local-image endpoint.
 5. Reload the page and verify the previously stored assistant link remains clickable without resubmitting the request. Inspect `output/playwright/testchat-sandbox-links-light-cjs.png` and `testchat-sandbox-links-dark-cjs.png`.

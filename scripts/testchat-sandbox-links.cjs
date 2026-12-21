@@ -46,7 +46,7 @@ async function main() {
           else if (method === 'turn/start') {
             if (accepted || !JSON.stringify(params.input).includes(marker)) throw new Error('Invalid/duplicate TestChat submission')
             accepted = true
-            const user = { type: 'userMessage', id: 'testchat-user', content: [{ type: 'text', text: marker, text_elements: [] }] }
+            const user = { type: 'userMessage', id: 'testchat-user', content: params.input }
             const item = { type: 'agentMessage', id: 'testchat-answer', text: answer, phase: 'final_answer' }
             thread.turns = [{ id: 'testchat-turn', status: 'completed', error: null, items: [user, item] }]; thread.updatedAt++
             result = { turn: { id: 'testchat-turn', status: 'inProgress', items: [] } }
@@ -65,7 +65,7 @@ async function main() {
       const page = await context.newPage(); page.on('pageerror', e => report.errors.push(String(e)))
       await page.goto(`${base}/#/thread/${thread.id}`)
       const input = page.locator('.thread-composer-input'); await expect(input).toBeVisible()
-      const started = Date.now(); await input.fill(marker); await page.locator('.thread-composer-submit').click()
+      const started = Date.now(); await input.fill('Render this representative Markdown unchanged for the link regression check:\n\n' + answer); await page.locator('.thread-composer-submit').click()
       const row = page.locator('article.message-body[data-role="assistant"]').filter({ hasText: marker }).last()
       await expect(row).toBeVisible(); await expect(row.getByRole('link', { name: cases[0].label, exact: true })).toBeVisible()
       report.timings.push({ theme, submissionToRenderedMs: Date.now()-started })
