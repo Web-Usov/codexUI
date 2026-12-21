@@ -27,7 +27,7 @@ This is conversation branching. It does not revert files or create an isolated w
 
 ## History and files
 
-Message dates/times use local display of stored events and labelled turn boundaries. Markdown supports links, inline code/emphasis, code blocks and images. Absolute local file/image links are served by the host, so their paths refer to the server's filesystem. Large inline images in historical payloads are externalized for browser rendering; this does not compact the underlying Codex logs.
+Message dates/times use local display of stored events and labelled turn boundaries. Markdown supports links, inline code/emphasis, code blocks and images. Absolute local file/image links, `file://` URLs and `sandbox:/absolute/path` links are served by the host, so their paths refer to the server's filesystem. Sandbox links preserve Markdown labels and support encoded filename characters; the referenced file must exist on this host. Large inline images in historical payloads are externalized for browser rendering; this does not compact the underlying Codex logs.
 
 Attach a file by picker, drag/drop or supported paste; generated images can render inline. A shared file path must exist on the server. Project ZIP export includes project files and matching chat JSONL under `.codex-project/chats/`; import rewrites paths and provider/model context for the destination. It is not a full backup of account authorization or every runtime preference. Exports stream with backpressure and omit generated/git-ignored content; imports buffer the selected ZIP once.
 

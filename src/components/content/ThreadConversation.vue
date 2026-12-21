@@ -770,6 +770,7 @@
 </template>
 
 <script setup lang="ts">
+import { sandboxFileUrlToPath } from '../../utils/sandboxFileUrl'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { UiFileChange, UiLiveOverlay, UiMessage, UiPlanStep, UiServerRequest } from '../../types/codex'
 import { updateThreadFileChanges } from '../../api/codexGateway'
@@ -1378,6 +1379,8 @@ function normalizePathSeparators(pathValue: string): string {
 }
 
 function normalizeFileUrlToPath(pathValue: string): string {
+  const sandboxPath = sandboxFileUrlToPath(pathValue)
+  if (sandboxPath !== null) return sandboxPath
   if (!pathValue.startsWith('file://')) return pathValue
   let stripped = pathValue.replace(/^file:\/\//u, '')
   try {
@@ -2215,7 +2218,7 @@ function sendEdit(message: UiMessage, text: string) {
 
 function splitPlainTextByLinks(text: string): InlineToken[] {
   const segments: InlineToken[] = []
-  const pattern = /codex:\/\/threads\/[A-Za-z0-9-]+|https?:\/\/[^\s<>"'`，。；：！？、()[\]{}「」『』《》]+|file:\/\/[^\n<>"'`，。；：！？、[\]{}「」『』《》]+|["'](?:[A-Za-z]:[\\/]|~\/|\.{1,2}\/|\/)[^\n"']+["']|`(?:[A-Za-z]:[\\/]|~\/|\.{1,2}\/|\/)[^`\n]+`/gu
+  const pattern = /codex:\/\/threads\/[A-Za-z0-9-]+|sandbox:\/(?!\/)[^\s<>"'`，。；：！？、()[\]{}「」『』《》]+|https?:\/\/[^\s<>"'`，。；：！？、()[\]{}「」『』《》]+|file:\/\/[^\n<>"'`，。；：！？、[\]{}「」『』《》]+|["'](?:[A-Za-z]:[\\/]|~\/|\.{1,2}\/|\/)[^\n"']+["']|`(?:[A-Za-z]:[\\/]|~\/|\.{1,2}\/|\/)[^`\n]+`/gu
   let cursor = 0
 
   for (const match of text.matchAll(pattern)) {
@@ -2531,7 +2534,7 @@ function getInlineSegments(text: string): InlineSegment[] {
 }
 
 function toRenderableImageUrl(value: string): string {
-  const normalized = value.trim()
+  const normalized = sandboxFileUrlToPath(value.trim()) ?? value.trim()
   if (!normalized) return ''
   if (
     normalized.startsWith('data:') ||
@@ -2569,7 +2572,7 @@ function toBrowseUrl(pathValue: string): string {
 
   if (looksLikeAbsolutePath(resolved)) {
     const normalizedResolved = resolved.startsWith('/') ? resolved : `/${resolved}`
-    return `/codex-local-browse${encodeURI(normalizedResolved)}`
+    return `/codex-local-browse${encodeURI(normalizedResolved).replace(/[?#]/gu, encodeURIComponent)}`
   }
 
   return '#'
