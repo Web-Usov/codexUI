@@ -1,17 +1,9 @@
-# Concept: Merge-to-main workflow
+# Merge and verification workflow
 
-## Definition
-A disciplined flow for integrating feature branches into local `main` with explicit conflict resolution and verification.
+The maintained repository uses GitHub PRs when a PR path exists. Before continuation/integration, recheck feature/main worktrees, in-progress Git operations, fetched refs, PR state and branch delta. Keep worktrees clean and resolve conflicts intentionally; never apply blanket ours/theirs strategies.
 
-## Pattern in this project
-- Use `--no-ff` merges for explicit integration points.
-- Resolve conflicts manually per file (avoid blanket ours/theirs).
-- Run focused verification (`build:frontend` and/or `build:cli`) before finalizing.
-- Push `main` after successful merge.
+Rebase short task branches as appropriate. For broad mixed-history conflicts, prefer a fresh main-based branch with task-relevant commits. Merge only with task authorization and exact-head/review/check validation; verify target containment and the actual GitHub merged state afterward. Do not manufacture a no-content linkage merge to make a PR appear accepted.
 
-## Why it matters
-This reduces silent regressions and preserves auditability for frequent branch sync operations.
+Detailed rules and exceptions are in [AGENTS.md](../../../AGENTS.md). Local main merge is reserved for the documented cases without a GitHub path or an explicit local-merge request.
 
-## Source links
-- [Project entity](../entities/codex-web-local.md)
-- [Source snapshot](../../raw/projects/codex-web-local.md)
+Sources: [maintained contracts](../../raw/projects/maintained-codexui-contracts.md); [historical snapshot](../../raw/projects/codex-web-local.md), whose local-main emphasis is superseded by the current contract.

@@ -1,343 +1,124 @@
-# codex-web-local — Project Specification
+# CodexUI project specification
 
-## Overview
+## Scope and identity
 
-**codex-web-local** is a lightweight, browser-based web UI for [OpenAI Codex](https://github.com/openai/codex). It mirrors the Codex Desktop experience and runs on top of the Codex `app-server`, allowing remote access to a local Codex instance from any browser.
+[Web-Usov/codexUI](https://github.com/Web-Usov/codexUI) maintains the continuation of `friuns2/codexUI`, originally based on `pavel-voronin/codex-web-local`. The product name is CodexUI; the inherited package name and `codexapp`/`codexui` CLI aliases remain for compatibility. Storage names containing `codex-web-local` also remain intentional compatibility identifiers. See [README](README.md) for user-facing capabilities and [publishing](docs/publishing.md) for distribution provenance.
 
-- **Author:** Pavel Voronin
-- **License:** MIT
-- **Repository:** https://github.com/pavel-voronin/codex-web-local
+This describes the implementation, not a protocol wishlist or a platform-wide acceptance report. The generated Codex protocol snapshot and optional feature requirements are identified in [Compatibility](docs/compatibility.md).
 
 ## Architecture
 
-```
-┌──────────────────────────────────────────────────────────┐
-│  Browser (Vue 3 SPA)                                     │
-│  ┌────────────┐  ┌──────────────┐  ┌──────────────────┐ │
-│  │ App.vue     │  │ Composables  │  │ API Layer        │ │
-│  │ (Router)    │──│ useDesktop   │──│ codexGateway     │ │
-│  │             │  │ State        │  │ codexRpcClient   │ │
-│  └────────────┘  └──────────────┘  └────────┬─────────┘ │
-└─────────────────────────────────────────────┼───────────┘
-                                              │ HTTP/SSE
-┌─────────────────────────────────────────────┼───────────┐
-│  Node.js Server                             │           │
-│  ┌──────────────────────────────────────────┼─────────┐ │
-│  │ Express / Vite Middleware                │         │ │
-│  │  ┌───────────────────┐  ┌───────────────┴───────┐ │ │
-│  │  │ Auth Middleware    │  │ Codex Bridge          │ │ │
-│  │  │ (password, cookie) │  │ /codex-api/*          │ │ │
-│  │  └───────────────────┘  └───────────┬───────────┘ │ │
-│  └─────────────────────────────────────┼─────────────┘ │
-│                                        │ stdin/stdout   │
-│  ┌─────────────────────────────────────┼─────────────┐ │
-│  │ codex app-server (child process)    │             │ │
-│  │ JSON-RPC over newline-delimited I/O │             │ │
-│  └───────────────────────────────────────────────────┘ │
-└──────────────────────────────────────────────────────────┘
+```text
+Browser (Vue SPA)
+  components → useDesktopState → codexGateway → codexRpcClient
+    │ HTTP JSON-RPC / app endpoints       ↑ WebSocket; SSE fallback
+    ▼                                     │
+Node bridge (Express production / Vite middleware development)
+  ├─ AppServerProcess ←→ codex app-server (newline-delimited JSON-RPC)
+  ├─ BackendQueueProcessor + shared persisted workspace/queue state
+  ├─ provider wrappers → Responses / Chat Completions upstreams
+  ├─ TerminalManager → PTY per chat/tab
+  ├─ TelegramThreadBridge ←→ Telegram Bot API
+  └─ technical workers → ephemeral naming/voice-summary threads
+                       → optional Realtime/WebRTC voice output
 ```
 
-### Key Architectural Decisions
+The main Codex child is initialized on demand. A shared bridge singleton survives Vite middleware recreation/HMR; initialization and selected reads use shared promises/caches to avoid duplicate work. Technical tasks use separate workers so naming/voice work does not enter the user's conversation. Each optional voice recording ends its own Realtime call.
 
-- **No Pinia / Vuex**: All state lives in a single composable (`useDesktopState`). Reactive refs + computed properties manage thread, message, model, and UI state.
-- **Realtime transport**: Client prefers **WebSocket** on `/codex-api/ws` for server-to-client notifications, with automatic fallback to **SSE** (`EventSource`) on `/codex-api/events`. Client-to-server RPC stays on HTTP POST.
-- **Single child process**: The Node server spawns exactly one `codex app-server` child process and multiplexes all RPC calls through it via stdin/stdout.
-- **Shared bridge state**: A global singleton (`AppServerProcess` + `MethodCatalog`) survives Vite HMR reloads during development.
+### Responsibility map
 
-## Tech Stack
+| Module | Responsibility |
+| --- | --- |
+| `src/main.ts`, `src/App.vue`, `src/router/index.ts` | App bootstrap, shared shell/settings, hash routes and navigation. |
+| `src/composables/useDesktopState.ts` | Thread list/detail state, selection, model/effort context, optimistic/live state, queue UI, event reconciliation and pending requests. |
+| `src/api/codexGateway.ts`, `codexRpcClient.ts` | Feature API calls, HTTP envelopes, errors, WebSocket reconnect and SSE fallback. |
+| `src/api/normalizers/v2.ts`, `subagents.ts` | Protocol payloads → UI messages/threads and reported subagent activity. |
+| `src/components/content/ThreadConversation.vue` | Markdown/message rendering, bounded render caches, timestamps, file actions and visible history. |
+| `ThreadComposer.vue`, `composerRecovery.ts`, `MessageEditor.vue`, `MessageVersions.vue` | Drafts, attachments, submission recovery and edited prompt versions. |
+| `src/server/codexAppServerBridge.ts`, `jsonRpcLineReader.ts` | HTTP endpoints, main app-server process, event capture, queue drain, history recovery and line framing. |
+| `unifiedResponsesProxy.ts`, provider wrappers, `chatResponsesStream.ts` | Provider-specific routing, protocol translation and stream handling. |
+| `workspaceProjects.ts`, `src/server/workspaceProjects.ts` | Shared local project enumeration, creation and registration for both clients. |
+| `telegramThreadBridge.ts`, `telegramThreadChoice.ts` | Bot polling/authorization, chat bindings, pending destinations, commands and turn delivery. |
+| `telegramMedia.ts`, `telegramOutgoingImages.ts`, `telegramRichMessage.ts` | Bounded downloads, uploaded images and rich replies/history. |
+| `asyncQuestions.ts`, `telegramQuestions.ts`, `AsyncQuestionForm.vue` | Shared asynchronous questions, first accepted completion, expiring controls and answer receipts. |
+| `technicalTasks.ts`, `codexVoice.ts`, `telegramVoice.ts` | Per-provider technical models, background titles, bounded serialized voice rendering/delivery. |
+| `terminalManager.ts`, `ThreadTerminalPanel.vue` | Native/prebuilt PTY selection, tabs, resize/input, rolling output and terminal UI. |
+| `useThreadNotifications.ts`, `public/sw.js` | Opt-in notifications, multi-tab coordination, click routing and focus suppression. |
+| `accountRoutes.ts`, `skillsRoutes.ts`, `freeMode.ts` | Account/auth and provider state; skills/integration routes. |
+| `src/cli/index.ts`, `httpServer.ts`, `authMiddleware.ts` | Production CLI/server, static assets, password/cookie and trusted-connection handling. |
 
-| Layer | Technology | Version |
-|---|---|---|
-| Frontend framework | Vue 3 (Composition API, `<script setup>`) | ^3.5 |
-| Routing | Vue Router 4 | ^4.6 |
-| Styling | Tailwind CSS 4 (via `@tailwindcss/vite`) | ^4.1 |
-| Build tool | Vite 6 | ^6.1 |
-| CLI build | tsup 8 | ^8.4 |
-| Type checking | TypeScript 5, vue-tsc 2 | ^5.7 / ^2.2 |
-| Server | Express 5 | ^5.1 |
-| CLI framework | Commander 13 | ^13.1 |
-| Runtime | Node.js >= 18 | — |
+Vue 3, Vue Router 4, TypeScript, Vite 6 and Tailwind 4 power the frontend; Express 5, ws and Commander run the host; tsup bundles an ESM CLI. The terminal and Realtime libraries are optional. Exact dependency ranges remain in [package.json](package.json).
 
-## Project Structure
+## Implemented product surfaces
 
-```
-codex-web-local/
-├── src/
-│   ├── api/                          # Backend communication layer
-│   │   ├── codexGateway.ts           # High-level API (threads, turns, models)
-│   │   ├── codexRpcClient.ts         # HTTP/SSE transport for /codex-api/*
-│   │   ├── codexErrors.ts            # Error normalization
-│   │   ├── appServerDtos.ts          # Raw DTO types from app-server
-│   │   └── normalizers/v2.ts         # DTO → UI type transformers
-│   ├── components/
-│   │   ├── content/                  # Main content area
-│   │   │   ├── ThreadConversation.vue  # Message list with scroll management
-│   │   │   ├── ThreadComposer.vue      # Input + model/reasoning selectors
-│   │   │   ├── ComposerDropdown.vue    # Reusable dropdown (model, folder)
-│   │   │   └── ContentHeader.vue       # Page title bar
-│   │   ├── sidebar/                  # Left panel
-│   │   │   ├── SidebarThreadTree.vue   # Thread list grouped by project
-│   │   │   └── SidebarThreadControls.vue # New thread, auto-refresh toggle
-│   │   ├── layout/
-│   │   │   └── DesktopLayout.vue       # Sidebar + content split layout
-│   │   └── icons/                    # Tabler icon components
-│   ├── composables/
-│   │   └── useDesktopState.ts        # Central state composable (~2000 LOC)
-│   ├── server/                       # Node.js server (production + dev)
-│   │   ├── codexAppServerBridge.ts   # Spawns/proxies codex app-server
-│   │   ├── httpServer.ts             # Express app for production
-│   │   ├── authMiddleware.ts         # Password-based auth
-│   │   └── password.ts              # Password generation + comparison
-│   ├── cli/
-│   │   └── index.ts                  # CLI entry point (Commander)
-│   ├── types/
-│   │   └── codex.ts                  # UI-layer TypeScript types
-│   ├── router/
-│   │   └── index.ts                  # Vue Router config
-│   ├── App.vue                       # Root component
-│   ├── main.ts                       # Vue app bootstrap
-│   └── style.css                     # Global Tailwind styles
-├── documentation/                    # Codex app-server protocol docs
-│   ├── APP_SERVER_DOCUMENTATION.md   # Full protocol reference (66 methods, 7 server requests, 34 notifications)
-│   └── app-server-schemas/           # Materialized JSON + TypeScript schemas
-│       ├── json/                     # JSON Schema files (v1, v2, root)
-│       └── typescript/               # TypeScript type definitions (v1, v2, root)
-├── index.html                        # SPA entry point
-├── vite.config.ts                    # Vite config (Vue, Tailwind, bridge middleware)
-├── tsup.config.ts                    # CLI build config
-└── package.json                      # Scripts, deps, bin entry
-```
+- Project/sidebar/new-chat navigation, saved roots/order/labels, worktrees, project ZIP portability.
+- Streaming chat, images/files, Markdown, local timestamps, plan mode, stop, context/model/Thinking controls.
+- Server-persisted queued turns and browser-local recovery of unacknowledged sends.
+- Editing completed prompts into forked versions, preserving source history and leaving file changes separate.
+- Reported subagent activity and child-chat navigation; per-chat terminal with multiple tabs and quick commands.
+- Provider/account settings, technical-model preferences, semantic titles, skills/plugins/apps/MCP surfaces and automation management.
+- English/Simplified Chinese/Russian UI, appearance controls, mobile layouts and browser notifications.
+- Telegram destinations/shared projects, mirrored prompts, progress, attachments, dictation, questions, rich history/replies, images and optional voice summaries.
 
-## Features
+Capability depends on protocol, credentials and provider support. The presence of an integration surface is not a guarantee of every external service operation. [User guides](README.md#guides) and [manual scenarios](tests.md) describe the supported flows and their limits.
 
-### Implemented
+## Routes and transport
 
-| Feature | Description |
-|---|---|
-| Thread management | List, create, archive, select threads; resume inactive threads on demand |
-| Chat conversation | Send messages, view full conversation history with user/assistant/system roles |
-| Real-time streaming | SSE-based live updates for agent messages, reasoning text, and turn lifecycle |
-| Model selection | Dropdown to choose from available models (`model/list` RPC) |
-| Reasoning effort | Configurable reasoning effort level (none → xhigh) |
-| Turn interrupt | Stop in-progress agent turns |
-| Server request handling | Approve/reject server-initiated requests (command approvals, file changes, tool calls) |
-| Project grouping | Threads organized by working directory (project) |
-| Project customization | Rename, reorder, remove projects (persisted to localStorage) |
-| Unread indicators | Track read/unread state per thread |
-| Auto-refresh | Optional 4-second polling with visual countdown |
-| Collapsible sidebar | Resizable (260–620px), toggle with Ctrl/Cmd+B |
-| Scroll state persistence | Remember scroll position per thread across navigation |
-| Password auth | Optional password protection with auto-generated passwords in production |
-| New thread creation | "Let's build" hero view with folder selector |
-| Live overlay | Reasoning text, activity labels, and error messages during agent work |
-| Turn duration display | "Worked for Xm Ys" summary after turn completion |
+Vue Router uses hash history: `#/`, `#/thread/:threadId`, `#/skills`, `#/automations`; `/new-thread` redirects home and unmatched routes fall back home. Route state and selected-thread state are synchronized by App watchers. Opening the home route follows the new-chat flow; retaining a stored selected ID does not imply unconditional route restoration.
 
-### Not Yet Implemented
+The main browser RPC endpoint is `POST /codex-api/rpc`, body `{ method, params }`, response `{ result }` or an HTTP error. The bridge also implements app-local helpers, so not every method in this envelope is a raw Codex protocol method. The native child receives JSON-RPC IDs over stdin; stdout is framed incrementally by `createJsonRpcLineReader`. Notifications and server requests are forwarded to subscribers.
 
-Based on the app-server protocol (`documentation/APP_SERVER_DOCUMENTATION.md`), the following capabilities are available in the protocol but not yet surfaced in the UI:
+| Endpoint family | Purpose |
+| --- | --- |
+| `/codex-api/ws`, `/codex-api/events` | Primary WebSocket notifications and SSE fallback; teardown/reconnect must clean up subscriptions. |
+| `/codex-api/meta/methods`, `/meta/notifications` under the same prefix | Runtime protocol discovery. |
+| `/codex-api/server-requests/pending`, `/server-requests/respond` under the same prefix | Pending requests and accepted replies, including app-local asynchronous questions. |
+| `/codex-api/thread-queue-state` | GET/PUT full persisted queue snapshot with concurrency revision. |
+| `/codex-api/workspace-roots-state`, `/project-root`, `/project-root-suggestion` under the same prefix | Shared project roots/order, local creation and suggestions. |
+| `/codex-api/project-zip`, `/project-import` under the same prefix | Export/import project and matching history. |
+| `/codex-api/thread-terminal/*`, `/codex-api/thread-terminal-snapshot` | Terminal status/commands/attach/input/resize/close and recent-output snapshot. |
+| `/codex-api/preferences/technical-model` | GET/PUT per-provider technical model choices. |
+| `/codex-api/telegram/config`, `/telegram/configure-bot`, `/telegram/status` under the same prefix | Saved bot settings and active status. |
+| `/codex-api/{zen,openrouter,custom}-proxy/v1/responses` | Local Responses-compatible provider adapters. |
+| `/codex-local-image`, `/codex-local-file`, `/codex-local-browse/*`, `/codex-local-edit/*` | Host file rendering/browsing/editing for the local-user application. |
 
-| Feature | Relevant RPC Methods |
-|---|---|
-| Thread forking | `thread/fork` |
-| Thread rollback | `thread/rollback` |
-| Thread naming | `thread/name/set` |
-| Thread unarchiving | `thread/unarchive` |
-| Context compaction | `thread/compact/start` |
-| Code review | `review/start` |
-| Skills management | `skills/list`, `skills/remote/read`, `skills/remote/write`, `skills/config/write` |
-| Apps management | `app/list` |
-| MCP server status | `mcpServerStatus/list`, `config/mcpServer/reload` |
-| Account management | `account/login/start`, `account/logout`, `account/read`, `account/rateLimits/read` |
-| Configuration UI | `config/read`, `config/value/write`, `config/batchWrite`, `configRequirements/read` |
-| Command execution | `command/exec` |
-| Git diff view | `gitDiffToRemote` |
-| Fuzzy file search | `fuzzyFileSearch`, session-based search |
-| Feedback upload | `feedback/upload` |
-| Collaboration modes | `collaborationMode/list` |
-| Experimental features | `experimentalFeature/list` |
-| Turn diff view | `turn/diff/updated` notification |
-| Turn plan view | `turn/plan/updated` notification |
-| Token usage display | `thread/tokenUsage/updated` notification |
-| Command output streaming | `item/commandExecution/outputDelta` notification |
-| File change output | `item/fileChange/outputDelta` notification |
-| MCP tool call progress | `item/mcpToolCall/progress` notification |
-| Terminal interaction | `item/commandExecution/terminalInteraction` notification |
+This is an endpoint map, not an exhaustive generated API reference. Read the corresponding middleware/gateway for request schemas and the [Codex reference](documentation/APP_SERVER_DOCUMENTATION.md) for native RPC. Account/skills/automation routes have their own implementation helpers.
 
-### Planned: Thread Forking
+## State and event reconciliation
 
-Forking creates a new thread from an existing thread so users can branch the conversation without mutating the original.
+`useDesktopState` separates persisted messages from live agent/reasoning/plan/command/file overlays and tracks progress/errors per thread. High-frequency item events update local overlays. Structural events schedule debounced reconciliation; thread list and message refreshes are selective rather than a full fetch per streaming fragment.
 
-#### UX Requirements
+List/detail loads coalesce concurrent requests and reuse recent results. Initial list pagination is followed by background pages, paused while turns are active. Opening history can load earlier turns without fetching every conversation. Stale reads must not replace newer thread/queue/selection state.
 
-- Add a `Fork thread` action in thread row controls and thread header controls.
-- On success, navigate to the new forked thread immediately.
-- Show lineage metadata in the forked thread header:
-  - `Forked from: <source thread title or id>`
-- Preserve lineage information in thread list tooltips/details where available.
+Message rendering uses bounded message/inline/Markdown/highlight caches and `v-memo`; highlighter loading is lazy. Bridge history sanitization externalizes inline images to local files before browser delivery, without rewriting the canonical JSONL log. Payload bounds/caches are implementation safeguards, not an assertion of measured latency on every host.
 
-#### RPC Contract
+Persistence spans browser localStorage/sessionStorage, app files in CODEX_HOME, Codex-owned history/SQLite state and temporary media. See [Data and operations](docs/operations.md) for the ownership map and restart/backup contract. Browser-local version links and recovery copies are not server-wide state.
 
-- Method: `thread/fork`
-- Primary input: `threadId` of the source thread (preferred over `path`)
-- Optional overrides: `cwd`, `model`, `approvalPolicy`, `sandbox`, `baseInstructions`, `developerInstructions`
-- Expected response: `ThreadForkResponse` with a new `thread.id`
+## Queue and submission contract
 
-#### State + Routing Behavior
+- The persisted `thread-queue-state` key is in `.codex-global-state.json`. Queue reads return an `ETag` revision.
+- PUT sends the complete normalized snapshot with `If-Match`. Missing revision returns **428**; stale revision returns **412**. The client must read/reconcile before retrying instead of overwriting newer work.
+- Client writes and backend drains share serialized state mutation. Each queued message retains captured model, effort, mode, text/attachments and skills.
+- BackendQueueProcessor reacts to completion and schedules recovery drains, with per-thread processing guards. An unreadable snapshot is not an empty queue.
+- Once turn/start is accepted, a later tail-read failure must not restore/replay that accepted queue item. Rejected starts have separate recovery handling. This is not a universal exactly-once transport guarantee.
+- Unconfirmed foreground sends retain a per-tab sessionStorage copy through navigation/reload, not tab/session closure. Recovery is explicit; it must not overwrite newer input or silently submit after refresh.
 
-- Insert the new thread into `sourceGroups` / `projectGroups` immediately after fork returns.
-- Set `selectedThreadId` to the new forked thread id.
-- Route to `/thread/:threadId` for the new thread.
-- Keep original thread unchanged and still selectable.
+## Message versions and files
 
-#### Acceptance Criteria
+Editing a completed prompt uses experimental `thread/fork.beforeTurnId`, validates the resulting boundary and starts the edited turn in a new chat. A failure leaves a recoverable editor/draft rather than truncating the source history. Version relationships are browser-local; Codex stores the actual separate chats.
 
-- User can fork from any existing thread.
-- Forked thread has a different id from the source thread.
-- Source thread history remains intact.
-- UI displays the fork origin for the selected forked thread.
+Forked versions share cwd. Conversation edits do not run thread rollback or file rollback. Explicit file Undo/Redo is a separate action; worktrees are the way to isolate filesystem histories. Legacy rollback scenario documents remain labelled historical, not the current edit UX.
 
-## Communication Protocol
+## Telegram and technical workers
 
-### HTTP Endpoints (Bridge)
+Bot settings persist, but current chat/thread mappings and one pending choice per chat are in memory. An unlinked message waits for destination selection before media download/transcription/turn start. Shared project code prevents names/paths becoming prompts and prevents overwriting an existing folder.
 
-| Method | Path | Purpose |
-|---|---|---|
-| POST | `/codex-api/rpc` | JSON-RPC proxy — forwards `{ method, params }` to app-server |
-| POST | `/codex-api/server-requests/respond` | Reply to server-initiated requests |
-| GET | `/codex-api/server-requests/pending` | List pending server requests |
-| GET | `/codex-api/meta/methods` | Discover available RPC methods |
-| GET | `/codex-api/meta/notifications` | Discover available notification types |
-| GET | `/codex-api/events` | SSE fallback stream for real-time notifications |
-| WS upgrade | `/codex-api/ws` | Primary WebSocket channel for real-time notifications |
+Accepted WebUI prompts mirror to linked chats; Telegram prompts are not echoed. Completed progress is optional and ordered; final delivery is scoped to the completed turn. Asynchronous question answers are shared across clients, with per-request acceptance guards and Telegram button-answer receipts after acceptance. Rich replies preserve image/text order and only use specified fallback paths, avoiding automatic second delivery after ambiguous failures.
 
-### Bridge → App-Server
+Technical title workers run after the first accepted text prompt and preserve manual names. Voice adds a bounded technical-model summary plus an optional Realtime recording; it never blocks the already delivered text. Jobs are serialized/bounded/cancellable. Every new Realtime session must acknowledge the fixed Spruce voice before speech is submitted. See [Telegram](docs/telegram.md) for exact user-visible behavior and limits.
 
-Communication uses newline-delimited JSON-RPC 2.0 over stdin/stdout of the `codex app-server` child process. The bridge:
+## Verification and maintenance
 
-1. Receives HTTP requests from the frontend
-2. Translates them into JSON-RPC calls on stdin
-3. Reads JSON-RPC responses from stdout
-4. Forwards server-initiated requests to the frontend via SSE
-5. Routes client responses back to the app-server
+CI runs unit tests and production build. [Development](docs/development.md) defines local commands, the ESM executable smoke, browser/performance checks and provider Docker requirements. [tests.md](tests.md) is a manual index, not an acceptance ledger. Record test evidence against exact SHAs and distinguish fixtures from real app-server and real external clients.
 
-### RPC Methods Used by the Frontend
-
-| Method | Purpose |
-|---|---|
-| `initialize` | Handshake with app-server (automatic) |
-| `thread/list` | Fetch all non-archived threads |
-| `thread/read` | Fetch thread detail with turns and items |
-| `thread/start` | Create a new thread |
-| `thread/resume` | Resume an inactive thread |
-| `thread/archive` | Archive a thread |
-| `turn/start` | Send a user message and start agent turn |
-| `turn/interrupt` | Interrupt an in-progress turn |
-| `model/list` | List available models |
-| `config/read` | Read current model and reasoning effort |
-
-### Notifications Handled by the Frontend
-
-| Notification | Action |
-|---|---|
-| `turn/started` | Mark thread in-progress, show "Thinking" |
-| `turn/completed` | Mark complete, show duration summary |
-| `item/started` | Update activity label (Thinking / Writing) |
-| `item/completed` | Finalize agent message or reasoning |
-| `item/agentMessage/delta` | Append to live agent message text |
-| `item/reasoning/summaryTextDelta` | Append to live reasoning overlay |
-| `item/reasoning/summaryPartAdded` | Insert reasoning section break |
-| `server/request` | Show pending approval in UI |
-| `server/request/resolved` | Remove resolved request from UI |
-| `error` | Display error notification |
-| `thread/name/updated` | (Queued for thread list refresh) |
-
-## State Management
-
-All frontend state is managed by `useDesktopState()` — a single Vue composable that provides:
-
-### Reactive State
-
-- `projectGroups` / `sourceGroups` — thread list grouped by project
-- `selectedThreadId` / `selectedThread` — currently active thread
-- `persistedMessagesByThreadId` — loaded messages from server
-- `liveAgentMessagesByThreadId` — streaming agent messages
-- `liveReasoningTextByThreadId` — streaming reasoning text
-- `inProgressById` — per-thread turn-in-progress flags
-- `availableModelIds` / `selectedModelId` / `selectedReasoningEffort`
-- `pendingServerRequestsByThreadId` — approval requests
-- `turnSummaryByThreadId` / `turnActivityByThreadId` / `turnErrorByThreadId`
-- Loading/sending/interrupting boolean flags
-
-### Persistence (localStorage)
-
-| Key | Data |
-|---|---|
-| `codex-web-local.thread-read-state.v1` | Per-thread read timestamps |
-| `codex-web-local.thread-scroll-state.v1` | Per-thread scroll positions |
-| `codex-web-local.selected-thread-id.v1` | Last selected thread |
-| `codex-web-local.project-order.v1` | Custom project ordering |
-| `codex-web-local.project-display-name.v1` | Custom project names |
-| `codex-web-local.auto-refresh-enabled.v1` | Auto-refresh preference |
-| `codex-web-local.sidebar-collapsed.v1` | Sidebar collapse state |
-
-### Event Processing Pipeline
-
-1. Realtime events arrive via WebSocket on `/codex-api/ws` (fallback: `EventSource` on `/codex-api/events`)
-2. Each event is passed to `applyRealtimeUpdates()` for immediate UI effects (activity labels, live text, in-progress flags)
-3. Events are also passed to `queueEventDrivenSync()` which debounces (220ms) a full data refresh
-4. The debounced `syncFromNotifications()` calls `loadThreads()` and `loadMessages()` to reconcile server state
-
-## Routing
-
-| Route | Path | Behavior |
-|---|---|---|
-| Home | `/` | New thread creation view with folder selector |
-| Thread | `/thread/:threadId` | Thread conversation view |
-| Redirect | `/new-thread` | Redirects to Home |
-| Fallback | `/:pathMatch(.*)*` | Redirects to Home |
-
-Bidirectional sync between `selectedThreadId` state and URL is handled via Vue `watch`ers in `App.vue`.
-
-## Development
-
-### Prerequisites
-
-- Node.js >= 18
-- `codex` CLI installed and in PATH
-
-### Scripts
-
-| Command | Description |
-|---|---|
-| `pnpm run dev` | Install deps + start Vite dev server (port 5173) |
-| `pnpm run build` | Type-check + build frontend + build CLI |
-| `pnpm run build:frontend` | `vue-tsc --noEmit && vite build` |
-| `pnpm run build:cli` | `tsup` (builds CLI to `dist-cli/`) |
-| `pnpm run preview` | Preview production build |
-
-### Dev Mode
-
-`pnpm run dev` installs dependencies and starts a Vite dev server that includes the codex bridge as middleware. The bridge spawns `codex app-server` as a child process. The frontend calls `/codex-api/*` endpoints on the same origin.
-
-### Production Mode
-
-```bash
-npx codex-web-local [--port 5999] [--password mypass] [--no-password]
-```
-
-The CLI starts an Express server that serves the built frontend from `dist/` and uses the same bridge middleware. Password authentication is enabled by default. When a password is auto-generated, it is written to `$CODEX_HOME/codexui-password` with `0600` permissions and startup output prints only that file path.
-
-### Auth (Production)
-
-- Default: auto-generated password saved to `$CODEX_HOME/codexui-password` on startup
-- Login: POST `/auth/login` with `{ password }` body
-- Session: HttpOnly cookie `codex_web_local_token`
-- Uses constant-time comparison to prevent timing attacks
-
-## Design Principles
-
-1. **Minimal dependencies**: Only essential packages — no state management library, no component library, no CSS framework beyond Tailwind
-2. **Protocol-first**: The UI is designed around the Codex app-server protocol; all features map directly to RPC methods and notifications
-3. **Offline-resilient**: localStorage persistence ensures the UI recovers gracefully from disconnections
-4. **Reference equality optimization**: Extensive use of identity checks and shallow merging to minimize unnecessary Vue re-renders
-5. **Single composable pattern**: All state and logic in one place for discoverability, at the cost of file size (~2000 LOC)
+Use [AGENTS.md](AGENTS.md) for clean-worktree/PR workflow and authorization. Keep docs synchronized with behavior; the Wiki stores source-backed topic knowledge and Git history provides chronology. Future protocol methods are not automatically planned product features.

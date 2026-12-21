@@ -33,14 +33,14 @@ A review comment should only be posted if it says something concrete that could 
 ## Workflow
 
 1. Identify candidate PRs
-- Prefer `gh pr list --repo friuns2/codexUI --state open`.
+- Prefer `gh pr list --repo Web-Usov/codexUI --state open`.
 - If the user asks for PRs not by owner, filter out PRs whose author matches the repo owner.
 
 2. Gather PR context
 - Read PR title, author, body, changed files, and commits:
-  - `gh pr view <number> --repo friuns2/codexUI --json ...`
+  - `gh pr view <number> --repo Web-Usov/codexUI --json ...`
 - Read the diff:
-  - `gh pr diff <number> --repo friuns2/codexUI`
+  - `gh pr diff <number> --repo Web-Usov/codexUI`
 - Narrow attention to risky files and changed contracts.
 
 3. Form findings
@@ -51,7 +51,7 @@ A review comment should only be posted if it says something concrete that could 
 - Prefer 0-3 real findings over a long weak list.
 
 4. Write comments when requested
-- Use `gh pr comment <number> --repo friuns2/codexUI --body ...`
+- Use `gh pr comment <number> --repo Web-Usov/codexUI --body ...`
 - Keep comments short, direct, and technical.
 - One comment per distinct issue is preferred when the issues are unrelated.
 
@@ -79,7 +79,7 @@ Avoid:
 
 ## Repo-Specific Notes
 
-- Canonical GitHub repo: `friuns2/codexUI`
+- Canonical GitHub repo: `Web-Usov/codexUI`
 - Prefer reviewing non-owner PRs first when the user asks broadly.
 - If a finding is platform-related, explicitly call out the platform that should be tested, for example WSL, Linux, macOS, or Windows.
 - If you post comments, preserve the user’s requested tone as long as it stays professional and non-abusive.

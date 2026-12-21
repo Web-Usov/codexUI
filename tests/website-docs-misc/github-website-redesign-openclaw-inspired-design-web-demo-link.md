@@ -1,3 +1,5 @@
+> Legacy AnyClaw/Android website scenario. The preserved page is now [docs/legacy/anyclaw.html](../../docs/legacy/anyclaw.html). For the maintained CodexUI homepage use [documentation and provenance](codexui-documentation-and-provenance.md).
+
 ### Feature: GitHub Website Redesign — OpenClaw-Inspired Design + Web Demo Link
 
 #### Prerequisites
